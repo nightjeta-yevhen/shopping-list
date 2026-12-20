@@ -95,10 +95,16 @@
   <div id="audit-body"></div>
 </section>
 
+<section id="tab-archive" hidden>
+  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список.</div></header>
+  <div id="archive-body"></div>
+</section>
+
 <nav>
   <button data-tab="list" class="on"><span>🛒</span>Купити</button>
   <button data-tab="home"><span>🏠</span>Вдома</button>
   <button data-tab="audit"><span>🔍</span>Ревізія</button>
+  <button data-tab="archive"><span>🗂</span>Архів</button>
 </nav>
 
 <div id="scanner">
@@ -117,12 +123,12 @@
 <script>
 // ---------- Сховище (локально на телефоні) ----------
 const KEY = 'shopping-app-v1';
-const state = Object.assign({ list: [], pantry: {}, audit: null }, JSON.parse(localStorage.getItem(KEY) || '{}'));
+const state = Object.assign({ list: [], pantry: {}, audit: null, favorites: {}, history: [] }, JSON.parse(localStorage.getItem(KEY) || '{}'));
 let remoteDoc = null, applyingRemote = false;
 const save = () => {
   localStorage.setItem(KEY, JSON.stringify(state));
   if (remoteDoc && !applyingRemote) {
-    remoteDoc.set({ list: state.list, pantry: state.pantry, audit: state.audit, updated: Date.now() }).catch(e => toast('Синхронізація: ' + e.message));
+    remoteDoc.set({ list: state.list, pantry: state.pantry, audit: state.audit, favorites: state.favorites, history: state.history, updated: Date.now() }).catch(e => toast('Синхронізація: ' + e.message));
   }
 };
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -143,7 +149,10 @@ function addItems(text) {
     const name = p.charAt(0).toUpperCase() + p.slice(1);
     const existing = state.list.find(i => norm(i.name) === norm(name));
     if (existing) { existing.done = false; continue; }
-    state.list.push({ id: uid(), name, done: false });
+    const item = { id: uid(), name, done: false };
+    const fav = state.favorites[norm(name)];
+    if (fav && Object.keys(fav).length) { item.prices = JSON.parse(JSON.stringify(fav)); refreshItemPrices(item); }
+    state.list.push(item);
     added++;
   }
   save(); render();
@@ -163,8 +172,8 @@ function renderList() {
     const pr = priceLine(item); if (pr) n.append(pr);
     const pb = document.createElement('button'); pb.className = 'pbtn'; pb.textContent = '₴';
     const d = document.createElement('button'); d.className = 'del'; d.textContent = '×';
-    c.addEventListener('click', () => { item.done = !item.done; save(); render(); });
-    n.addEventListener('click', () => { item.done = !item.done; save(); render(); });
+    c.addEventListener('click', () => { setDone(item, !item.done); save(); render(); });
+    n.addEventListener('click', () => { setDone(item, !item.done); save(); render(); });
     pb.addEventListener('click', () => openPrices(item));
     d.addEventListener('click', () => { state.list = state.list.filter(i => i !== item); save(); render(); });
     li.append(c, n, pb, d); ul.append(li);
@@ -293,7 +302,7 @@ async function onScan(code) {
     state.pantry[code] = { code, name, added: Date.now() };
     // Відмітити у списку: збіг за штрихкодом або за назвою
     const match = state.list.find(i => !i.done && (i.code === code || norm(name).includes(norm(i.name)) || norm(i.name).includes(norm(name))));
-    if (match) { match.done = true; match.code = code; $('scan-status').textContent = `✓ ${match.name} куплено`; }
+    if (match) { match.code = code; setDone(match, true); $('scan-status').textContent = `✓ ${match.name} куплено`; }
     else { $('scan-status').textContent = `+ ${name} додано у «Вдома»`; }
   } else {
     if (!state.pantry[code]) state.pantry[code] = { code, name, added: Date.now() };
@@ -409,8 +418,9 @@ function resultRow(r, item) {
   li.append(n, p);
   li.addEventListener('click', () => {
     item.prices = item.prices || {};
-    if (picked) delete item.prices[r.store];
-    else item.prices[r.store] = { ...r, q: $('sheet-q').value, at: Date.now() };
+    const fav = state.favorites[norm(item.name)] = state.favorites[norm(item.name)] || {};
+    if (picked) { delete item.prices[r.store]; delete fav[r.store]; }
+    else { item.prices[r.store] = { ...r, q: $('sheet-q').value, at: Date.now() }; fav[r.store] = item.prices[r.store]; }
     save(); loadPrices($('sheet-q').value);
   });
   return li;
@@ -434,19 +444,100 @@ function manualPrice(ul, item, k) {
 }
 
 // Оновити збережені ціни: шукаємо той самий товар ще раз
-$('refresh-prices').addEventListener('click', async () => {
+function priceJobs(item) {
   const jobs = [];
-  for (const item of state.list) for (const [k, v] of Object.entries(item.prices || {})) {
+  for (const [k, v] of Object.entries(item.prices || {})) {
     if (!v || v.manual || !SEARCHERS[k]) continue;
     jobs.push(SEARCHERS[k](v.title).then(list => {
       const same = list.find(x => x.id === v.id);
       if (same) item.prices[k] = { ...v, price: same.price, oldPrice: same.oldPrice, at: Date.now() };
     }).catch(() => {}));
   }
+  return jobs;
+}
+async function refreshItemPrices(item) {
+  const jobs = priceJobs(item);
+  if (jobs.length) { await Promise.all(jobs); save(); render(); }
+}
+$('refresh-prices').addEventListener('click', async () => {
+  const jobs = state.list.flatMap(priceJobs);
   if (!jobs.length) { toast('Спершу вибери товари через кнопку ₴'); return; }
   toast('Оновлюю ціни…');
   await Promise.all(jobs); save(); render(); toast('Ціни оновлено');
 });
+
+
+// ---------- Архів покупок ----------
+function cheapest(item) {
+  const e = Object.entries(item.prices || {}).filter(([, v]) => v && v.price != null);
+  if (!e.length) return null;
+  const [store, v] = e.reduce((a, b) => b[1].price < a[1].price ? b : a);
+  return { store, price: v.price };
+}
+function setDone(item, done) {
+  if (item.done === done) return;
+  item.done = done;
+  if (done) {
+    const c = cheapest(item);
+    const rec = { id: uid(), name: item.name, at: Date.now(), code: item.code || null, store: c ? c.store : null, price: c ? c.price : null };
+    state.history.push(rec); item.histId = rec.id;
+  } else if (item.histId) {
+    state.history = state.history.filter(h => h.id !== item.histId); delete item.histId;
+  }
+}
+
+function weekStart(ts) {
+  const d = new Date(ts); d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // понеділок
+  return d.getTime();
+}
+function renderArchive() {
+  const box = $('archive-body'); box.innerHTML = '';
+  if (!state.history.length) { box.innerHTML = '<div class="empty">Тут з\'являтиметься все, що ви відмітили як куплене.</div>'; return; }
+
+  // Часто купуємо
+  const freq = {};
+  for (const h of state.history) { const k = norm(h.name); (freq[k] = freq[k] || { name: h.name, n: 0, last: 0 }).n++; freq[k].last = Math.max(freq[k].last, h.at); }
+  const top = Object.values(freq).sort((a, b) => b.n - a.n || b.last - a.last).slice(0, 10);
+  const h1 = document.createElement('h2'); h1.textContent = 'Часто купуємо'; box.append(h1);
+  const ul1 = document.createElement('ul');
+  for (const f of top) {
+    const li = document.createElement('li');
+    const n = document.createElement('div'); n.className = 'name'; n.textContent = f.name;
+    const m = document.createElement('div'); m.className = 'meta'; m.textContent = `${f.n} раз(и), востаннє ${new Date(f.last).toLocaleDateString('uk-UA')}`; n.append(m);
+    const fav = state.favorites[norm(f.name)];
+    if (fav && Object.keys(fav).length) { const pr = priceLine({ prices: fav }); if (pr) n.append(pr); }
+    li.append(n, addBackBtn(f.name)); ul1.append(li);
+  }
+  box.append(ul1);
+
+  // По тижнях
+  const weeks = {};
+  for (const h of state.history) (weeks[weekStart(h.at)] = weeks[weekStart(h.at)] || []).push(h);
+  for (const ws of Object.keys(weeks).sort((a, b) => b - a)) {
+    const list = weeks[ws];
+    const sum = list.reduce((a, h) => a + (h.price || 0), 0);
+    const end = new Date(+ws + 6 * 864e5);
+    const h2 = document.createElement('h2');
+    h2.textContent = `${new Date(+ws).toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' })} – ${end.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' })}` + (sum ? ` · ≈ ${money(sum)}` : '');
+    box.append(h2);
+    const ul = document.createElement('ul');
+    for (const h of list.slice().sort((a, b) => b.at - a.at)) {
+      const li = document.createElement('li');
+      const n = document.createElement('div'); n.className = 'name'; n.textContent = h.name;
+      const m = document.createElement('div'); m.className = 'meta';
+      m.textContent = new Date(h.at).toLocaleDateString('uk-UA', { weekday: 'short', day: 'numeric' }) + (h.price ? ` · ${STORES[h.store] ? STORES[h.store].name : ''} ${money(h.price)}` : '');
+      n.append(m);
+      li.append(n, addBackBtn(h.name)); ul.append(li);
+    }
+    box.append(ul);
+  }
+}
+function addBackBtn(name) {
+  const b = document.createElement('button'); b.className = 'pbtn'; b.textContent = '+';
+  b.addEventListener('click', () => { addItems(name); toast(`${name} — у списку`); });
+  return b;
+}
 
 // ---------- Вдома ----------
 function renderPantry() {
@@ -520,7 +611,7 @@ function renderAudit() {
 
 // ---------- Вкладки ----------
 function switchTab(t) {
-  for (const s of ['list', 'home', 'audit']) $('tab-' + s).hidden = s !== t;
+  for (const s of ['list', 'home', 'audit', 'archive']) $('tab-' + s).hidden = s !== t;
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
 }
 document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
@@ -580,14 +671,14 @@ async function startSync() {
     if (!snap.exists) { if (first) save(); first = false; return; } // перший телефон заливає свої дані
     const d = snap.data();
     applyingRemote = true;
-    state.list = d.list || []; state.pantry = d.pantry || {}; state.audit = d.audit || null;
+    state.list = d.list || []; state.pantry = d.pantry || {}; state.audit = d.audit || null; state.favorites = d.favorites || {}; state.history = d.history || [];
     save(); applyingRemote = false;
     first = false;
     if (!$('scanner').classList.contains('open')) render();
   }, e => toast('Синхронізація: ' + e.message));
 }
 
-function render() { renderList(); renderPantry(); renderAudit(); renderSync(); }
+function render() { renderList(); renderPantry(); renderAudit(); renderArchive(); renderSync(); }
 render();
 startSync();
 </script>
