@@ -148,6 +148,10 @@ function renderList() {
 $('new-item').addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.value.trim()) { addItems(e.target.value); e.target.value = ''; }
 });
+// Після диктування з клавіатури iPhone користувач часто просто ховає клавіатуру
+$('new-item').addEventListener('blur', e => {
+  if (!session && e.target.value.trim()) { addItems(e.target.value); e.target.value = ''; }
+});
 $('clear-done').addEventListener('click', () => { state.list = state.list.filter(i => !i.done); save(); render(); });
 
 // ---------- Голосовий ввід ----------
@@ -156,6 +160,10 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 // а іноді взагалі не викликає onend після stop(), і кнопка «зависає».
 // Тому кожен запис — окремий сеанс, який ми завершуємо самі, не чекаючи браузер.
 let session = null;
+function keyboardDictation() {
+  $('new-item').focus();
+  toast('Торкнись поля вводу, натисни 🎙 на клавіатурі і скажи продукти');
+}
 function startVoice() {
   const s = { rec: new SR(), heard: '', done: false, timers: [] };
   session = s;
@@ -168,6 +176,8 @@ function startVoice() {
     if (s.heard) {
       const n = addItems(s.heard); $('new-item').value = '';
       toast(n ? `Додано: ${n}` : 'Вже є у списку');
+    } else {
+      keyboardDictation(); // нічого не почули — підказуємо диктування з клавіатури
     }
   };
   s.stop = () => {
@@ -187,13 +197,19 @@ function startVoice() {
     s.timers.push(silence);
   };
   s.rec.onerror = e => {
-    if (e.error === 'no-speech') toast('Не почув, спробуй ще раз');
+    if (e.error === 'no-speech') {}
     else if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Дозволь мікрофон і розпізнавання мовлення в налаштуваннях');
     else if (e.error !== 'aborted') toast('Голос: ' + e.error);
     finish();
   };
   s.rec.onend = finish;
-  try { s.rec.start(); } catch (e) { finish(); toast('Мікрофон зайнятий, спробуй ще раз'); return; }
+  // Якщо iPhone «заблокував» розпізнавання (мікрофон так і не увімкнувся),
+  // переходимо на диктування з клавіатури, воно працює завжди.
+  let started = false;
+  s.rec.onaudiostart = () => { started = true; };
+  s.rec.onstart = () => { started = true; };
+  s.timers.push(setTimeout(() => { if (!started && !s.done) { s.heard = ''; finish(); } }, 1500));
+  try { s.rec.start(); } catch (e) { finish(); return; }
   $('mic').classList.add('rec'); toast('Слухаю… скажи, що купити');
   s.timers.push(setTimeout(s.stop, 10000)); // максимум 10 с на один запис
 }
