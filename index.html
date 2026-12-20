@@ -49,6 +49,23 @@
   #scanner .frame { position:absolute; left:10%; right:10%; top:35%; height:22%; border:3px solid rgba(255,255,255,.8); border-radius:16px; pointer-events:none; }
   #toast { position:fixed; left:50%; top:calc(20px + env(safe-area-inset-top)); transform:translateX(-50%); background:rgba(0,0,0,.85); color:#fff; padding:10px 16px; border-radius:20px; font-size:15px; z-index:20; display:none; max-width:90%; text-align:center; }
   .banner { margin:8px 16px; padding:12px 14px; background:var(--card); border-radius:14px; border-left:4px solid var(--warn); font-size:15px; }
+  .prices { font-size:13px; color:var(--muted); margin-top:2px; }
+  .prices b { color:var(--ok); font-weight:600; }
+  .pbtn { background:none; color:var(--accent); padding:4px 6px; font-size:15px; font-weight:600; }
+  .totals { margin:8px 16px; padding:10px 14px; background:var(--card); border-radius:14px; font-size:15px; display:flex; gap:12px; flex-wrap:wrap; }
+  .totals b { color:var(--ok); }
+  #sheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:15; align-items:flex-end; }
+  #sheet.open { display:flex; }
+  #sheet .panel { background:var(--bg); width:100%; max-height:88vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
+  #sheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
+  #sheet .top input { flex:1; font-size:17px; padding:10px; border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--text); }
+  #sheet li { cursor:pointer; }
+  #sheet li.picked { background:rgba(52,199,89,.15); }
+  .price { font-weight:600; white-space:nowrap; text-align:right; }
+  .price s { color:var(--muted); font-weight:400; font-size:13px; display:block; }
+  .store-h { display:flex; justify-content:space-between; align-items:baseline; margin:14px 32px 0; }
+  .store-h h2 { margin:0; }
+  .store-h a { font-size:13px; color:var(--accent); text-decoration:none; }
 </style>
 </head>
 <body>
@@ -62,8 +79,9 @@
   <div class="actions">
     <button id="scan-buy">📷 Сканувати куплене</button>
   </div>
+  <div id="totals"></div>
   <ul id="list"></ul>
-  <div class="actions"><button class="ghost" id="clear-done">Прибрати куплене</button></div>
+  <div class="actions"><button class="ghost" id="refresh-prices">₴ Оновити ціни</button><button class="ghost" id="clear-done">Прибрати куплене</button></div>
 </section>
 
 <section id="tab-home" hidden>
@@ -88,6 +106,11 @@
   <div class="frame"></div>
   <div class="bar"><div id="scan-status">Наведи камеру на штрихкод</div><button class="ghost" id="scan-close">Готово</button></div>
 </div>
+<div id="sheet"><div class="panel">
+  <div class="top"><input id="sheet-q" enterkeyhint="search" autocomplete="off"><button class="ghost" id="sheet-close">Готово</button></div>
+  <div class="sub" style="padding:0 16px">Натисни на товар, щоб запам'ятати його ціну для цього пункту списку.</div>
+  <div id="sheet-body"></div>
+</div></div>
 <div id="toast"></div>
 
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
@@ -131,18 +154,22 @@ function renderList() {
   const ul = $('list'); ul.innerHTML = '';
   const todo = state.list.filter(i => !i.done).length;
   $('list-sub').textContent = state.list.length ? `Залишилось купити: ${todo} з ${state.list.length}` : '';
-  if (!state.list.length) { ul.innerHTML = '<div class="empty">Список порожній. Напиши або скажи, що купити.</div>'; return; }
+  if (!state.list.length) { ul.innerHTML = '<div class="empty">Список порожній. Напиши або скажи, що купити.</div>'; $('totals').innerHTML = ''; return; }
   const sorted = [...state.list].sort((a, b) => a.done - b.done);
   for (const item of sorted) {
     const li = document.createElement('li'); if (item.done) li.className = 'done';
     const c = document.createElement('div'); c.className = 'check'; c.textContent = item.done ? '✓' : '';
     const n = document.createElement('div'); n.className = 'name'; n.textContent = item.name;
+    const pr = priceLine(item); if (pr) n.append(pr);
+    const pb = document.createElement('button'); pb.className = 'pbtn'; pb.textContent = '₴';
     const d = document.createElement('button'); d.className = 'del'; d.textContent = '×';
     c.addEventListener('click', () => { item.done = !item.done; save(); render(); });
     n.addEventListener('click', () => { item.done = !item.done; save(); render(); });
+    pb.addEventListener('click', () => openPrices(item));
     d.addEventListener('click', () => { state.list = state.list.filter(i => i !== item); save(); render(); });
-    li.append(c, n, d); ul.append(li);
+    li.append(c, n, pb, d); ul.append(li);
   }
+  renderTotals();
 }
 
 $('new-item').addEventListener('keydown', e => {
@@ -275,6 +302,151 @@ async function onScan(code) {
   }
   save();
 }
+
+
+// ---------- Ціни в магазинах ----------
+const STORES = {
+  silpo: { name: 'Сільпо', search: q => `https://silpo.ua/search?find=${encodeURIComponent(q)}` },
+  fora:  { name: 'Фора',   search: q => `https://fora.ua/search?filter=${encodeURIComponent(q)}` },
+  atb:   { name: 'АТБ',    search: q => `https://www.atbmarket.com/sch?lang=uk&query=${encodeURIComponent(q)}` },
+};
+const money = v => v == null ? '' : (Math.round(v * 100) / 100).toFixed(2).replace('.', ',') + ' ₴';
+
+async function searchSilpo(q) {
+  const r = await fetch(`https://sf-ecom-api.silpo.ua/v1/uk/branches/00000000-0000-0000-0000-000000000000/products?limit=8&offset=0&search=${encodeURIComponent(q)}`);
+  const j = await r.json();
+  return (j.items || []).map(i => ({ store: 'silpo', id: String(i.externalProductId || i.id), title: i.title, price: i.displayPrice ?? i.price,
+    oldPrice: i.displayOldPrice ?? i.oldPrice, unit: i.displayRatio || i.ratio || '', url: `https://silpo.ua/product/${i.slug}` }));
+}
+async function searchFora(q) {
+  const r = await fetch('https://api.catalog.ecom.fora.ua/api/2.0/exec/EcomCatalogGlobal', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'GetSimpleCatalogItems', data: { merchantId: 2, customFilter: q, deliveryType: 2, filialId: 3805, From: 1, To: 8 } }) });
+  const j = await r.json();
+  return (j.items || []).map(i => ({ store: 'fora', id: String(i.id), title: i.name, price: i.price, oldPrice: i.oldPrice,
+    unit: i.unit || '', url: `https://fora.ua/product/${i.slug}` }));
+}
+const SEARCHERS = { silpo: searchSilpo, fora: searchFora };
+
+function priceLine(item) {
+  const p = item.prices || {};
+  const entries = Object.entries(p).filter(([, v]) => v && v.price != null);
+  if (!entries.length) return null;
+  const min = Math.min(...entries.map(([, v]) => v.price));
+  const div = document.createElement('div'); div.className = 'prices';
+  entries.forEach(([k, v], idx) => {
+    if (idx) div.append(' · ');
+    const t = `${STORES[k].name} ${money(v.price)}`;
+    if (entries.length > 1 && v.price === min) { const b = document.createElement('b'); b.textContent = t; div.append(b); }
+    else div.append(t);
+  });
+  return div;
+}
+
+function renderTotals() {
+  const box = $('totals'); box.innerHTML = '';
+  const todo = state.list.filter(i => !i.done && i.prices);
+  const sums = {};
+  for (const k of Object.keys(STORES)) {
+    const priced = todo.filter(i => i.prices[k] && i.prices[k].price != null);
+    if (priced.length) sums[k] = { sum: priced.reduce((a, i) => a + i.prices[k].price, 0), n: priced.length };
+  }
+  const keys = Object.keys(sums);
+  if (!keys.length) return;
+  const div = document.createElement('div'); div.className = 'totals';
+  const full = keys.filter(k => sums[k].n === Math.max(...keys.map(x => sums[x].n)));
+  const best = full.reduce((a, k) => (a == null || sums[k].sum < sums[a].sum) ? k : a, null);
+  div.append('Разом: ');
+  keys.forEach(k => {
+    const s = document.createElement(k === best && keys.length > 1 ? 'b' : 'span');
+    s.textContent = `${STORES[k].name} ${money(sums[k].sum)} (${sums[k].n})`;
+    div.append(s);
+  });
+  box.append(div);
+}
+
+let sheetItem = null;
+function openPrices(item) {
+  sheetItem = item;
+  $('sheet-q').value = item.name;
+  $('sheet').classList.add('open');
+  loadPrices(item.name);
+}
+$('sheet-close').addEventListener('click', () => { $('sheet').classList.remove('open'); sheetItem = null; render(); });
+$('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('sheet-close').click(); });
+$('sheet-q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.target.blur(); loadPrices(e.target.value); } });
+
+async function loadPrices(q) {
+  const body = $('sheet-body'); body.innerHTML = '';
+  const item = sheetItem;
+  for (const k of ['silpo', 'fora', 'atb']) {
+    const head = document.createElement('div'); head.className = 'store-h';
+    const h = document.createElement('h2'); h.textContent = STORES[k].name;
+    const a = document.createElement('a'); a.href = STORES[k].search(q); a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Відкрити сайт ↗';
+    head.append(h, a); body.append(head);
+    const ul = document.createElement('ul'); body.append(ul);
+    if (k === 'atb') { manualPrice(ul, item, k); continue; }
+    ul.innerHTML = '<div class="empty">Шукаю…</div>';
+    SEARCHERS[k](q).then(list => {
+      if (sheetItem !== item) return;
+      ul.innerHTML = '';
+      list.sort((x, y) => x.price - y.price);
+      if (!list.length) ul.innerHTML = '<div class="empty">Нічого не знайдено</div>';
+      for (const r of list) ul.append(resultRow(r, item));
+      manualPrice(ul, item, k);
+    }).catch(() => { ul.innerHTML = '<div class="empty">Магазин не відповідає</div>'; manualPrice(ul, item, k); });
+  }
+}
+
+function resultRow(r, item) {
+  const li = document.createElement('li');
+  const picked = item.prices && item.prices[r.store] && item.prices[r.store].id === r.id;
+  if (picked) li.className = 'picked';
+  const n = document.createElement('div'); n.className = 'name'; n.textContent = r.title;
+  const m = document.createElement('div'); m.className = 'meta'; m.textContent = r.unit; n.append(m);
+  const p = document.createElement('div'); p.className = 'price'; p.textContent = money(r.price);
+  if (r.oldPrice && r.oldPrice > r.price) { const s = document.createElement('s'); s.textContent = money(r.oldPrice); p.append(s); }
+  li.append(n, p);
+  li.addEventListener('click', () => {
+    item.prices = item.prices || {};
+    if (picked) delete item.prices[r.store];
+    else item.prices[r.store] = { ...r, q: $('sheet-q').value, at: Date.now() };
+    save(); loadPrices($('sheet-q').value);
+  });
+  return li;
+}
+
+function manualPrice(ul, item, k) {
+  const li = document.createElement('li');
+  const n = document.createElement('div'); n.className = 'name'; n.textContent = 'Своя ціна';
+  const inp = document.createElement('input'); inp.type = 'number'; inp.inputMode = 'decimal'; inp.step = '0.01'; inp.placeholder = '₴';
+  inp.style.cssText = 'width:90px;font-size:17px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);text-align:right';
+  const cur = item.prices && item.prices[k];
+  if (cur && cur.manual) inp.value = cur.price;
+  inp.addEventListener('change', () => {
+    item.prices = item.prices || {};
+    const v = parseFloat(String(inp.value).replace(',', '.'));
+    if (isNaN(v)) { if (cur && cur.manual) delete item.prices[k]; }
+    else item.prices[k] = { store: k, manual: true, price: v, title: 'Своя ціна', at: Date.now() };
+    save();
+  });
+  li.append(n, inp); ul.append(li);
+}
+
+// Оновити збережені ціни: шукаємо той самий товар ще раз
+$('refresh-prices').addEventListener('click', async () => {
+  const jobs = [];
+  for (const item of state.list) for (const [k, v] of Object.entries(item.prices || {})) {
+    if (!v || v.manual || !SEARCHERS[k]) continue;
+    jobs.push(SEARCHERS[k](v.title).then(list => {
+      const same = list.find(x => x.id === v.id);
+      if (same) item.prices[k] = { ...v, price: same.price, oldPrice: same.oldPrice, at: Date.now() };
+    }).catch(() => {}));
+  }
+  if (!jobs.length) { toast('Спершу вибери товари через кнопку ₴'); return; }
+  toast('Оновлюю ціни…');
+  await Promise.all(jobs); save(); render(); toast('Ціни оновлено');
+});
 
 // ---------- Вдома ----------
 function renderPantry() {
