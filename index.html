@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Покупки">
+<meta name="theme-color" content="#ffffff">
+<title>Покупки</title>
+<link rel="manifest" href="manifest.json">
+<style>
+  :root { --bg:#f2f2f7; --card:#fff; --text:#111; --muted:#8a8a8e; --accent:#0a84ff; --ok:#34c759; --warn:#ff9500; --line:#e5e5ea; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --text:#f2f2f7; --muted:#8e8e93; --line:#2c2c2e; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font:17px -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--text);
+         padding:env(safe-area-inset-top) 0 calc(70px + env(safe-area-inset-bottom)); }
+  header { padding:16px 16px 8px; }
+  h1 { margin:0; font-size:30px; }
+  .sub { color:var(--muted); font-size:14px; margin-top:2px; }
+  .add { display:flex; gap:8px; padding:8px 16px; }
+  .add input { flex:1; font-size:17px; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--text); }
+  button { font:inherit; border:0; border-radius:12px; padding:12px 14px; background:var(--accent); color:#fff; }
+  button.ghost { background:var(--card); color:var(--accent); border:1px solid var(--line); }
+  button.round { width:48px; padding:12px 0; }
+  button.rec { background:#ff3b30; }
+  .actions { display:flex; gap:8px; padding:4px 16px 8px; flex-wrap:wrap; }
+  .actions button { flex:1; }
+  ul { list-style:none; margin:8px 16px; padding:0; background:var(--card); border-radius:14px; overflow:hidden; }
+  li { display:flex; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid var(--line); }
+  li:last-child { border-bottom:0; }
+  li .name { flex:1; }
+  li .meta { color:var(--muted); font-size:13px; }
+  li.done .name { color:var(--muted); text-decoration:line-through; }
+  .check { width:26px; height:26px; border-radius:50%; border:2px solid var(--muted); flex:none; display:grid; place-items:center; color:#fff; font-size:15px; }
+  li.done .check, li.seen .check { background:var(--ok); border-color:var(--ok); }
+  .del { background:none; color:var(--muted); padding:4px 8px; font-size:20px; }
+  .empty { color:var(--muted); text-align:center; padding:24px; }
+  h2 { font-size:13px; text-transform:uppercase; color:var(--muted); margin:18px 32px 0; font-weight:500; }
+  nav { position:fixed; bottom:0; left:0; right:0; display:flex; background:var(--card); border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+  nav button { flex:1; background:none; color:var(--muted); border-radius:0; padding:10px 0 12px; font-size:12px; }
+  nav button span { display:block; font-size:22px; }
+  nav button.on { color:var(--accent); }
+  #scanner { position:fixed; inset:0; background:#000; display:none; z-index:10; flex-direction:column; }
+  #scanner.open { display:flex; }
+  #scanner video { flex:1; width:100%; object-fit:cover; }
+  #scanner .bar { padding:16px; padding-bottom:calc(16px + env(safe-area-inset-bottom)); display:flex; gap:8px; align-items:center; color:#fff; }
+  #scanner .bar div { flex:1; font-size:15px; }
+  #scanner .frame { position:absolute; left:10%; right:10%; top:35%; height:22%; border:3px solid rgba(255,255,255,.8); border-radius:16px; pointer-events:none; }
+  #toast { position:fixed; left:50%; top:calc(20px + env(safe-area-inset-top)); transform:translateX(-50%); background:rgba(0,0,0,.85); color:#fff; padding:10px 16px; border-radius:20px; font-size:15px; z-index:20; display:none; max-width:90%; text-align:center; }
+  .banner { margin:8px 16px; padding:12px 14px; background:var(--card); border-radius:14px; border-left:4px solid var(--warn); font-size:15px; }
+</style>
+</head>
+<body>
+
+<section id="tab-list">
+  <header><h1>Купити</h1><div class="sub" id="list-sub"></div></header>
+  <div class="add">
+    <input id="new-item" placeholder="Що купити? (можна через кому)" enterkeyhint="done" autocomplete="off">
+    <button class="round" id="mic" title="Голосом">🎤</button>
+  </div>
+  <div class="actions">
+    <button id="scan-buy">📷 Сканувати куплене</button>
+  </div>
+  <ul id="list"></ul>
+  <div class="actions"><button class="ghost" id="clear-done">Прибрати куплене</button></div>
+</section>
+
+<section id="tab-home" hidden>
+  <header><h1>Вдома</h1><div class="sub">Товари, які ти відсканував після покупки</div></header>
+  <ul id="pantry"></ul>
+  <div class="banner" id="sync"></div>
+</section>
+
+<section id="tab-audit" hidden>
+  <header><h1>Ревізія</h1><div class="sub">Відскануй, що лишилось. Решту запропоную купити знову.</div></header>
+  <div id="audit-body"></div>
+</section>
+
+<nav>
+  <button data-tab="list" class="on"><span>🛒</span>Купити</button>
+  <button data-tab="home"><span>🏠</span>Вдома</button>
+  <button data-tab="audit"><span>🔍</span>Ревізія</button>
+</nav>
+
+<div id="scanner">
+  <video id="video" playsinline muted></video>
+  <div class="frame"></div>
+  <div class="bar"><div id="scan-status">Наведи камеру на штрихкод</div><button class="ghost" id="scan-close">Готово</button></div>
+</div>
+<div id="toast"></div>
+
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>
+// ---------- Сховище (локально на телефоні) ----------
+const KEY = 'shopping-app-v1';
+const state = Object.assign({ list: [], pantry: {}, audit: null }, JSON.parse(localStorage.getItem(KEY) || '{}'));
+let remoteDoc = null, applyingRemote = false;
+const save = () => {
+  localStorage.setItem(KEY, JSON.stringify(state));
+  if (remoteDoc && !applyingRemote) {
+    remoteDoc.set({ list: state.list, pantry: state.pantry, audit: state.audit, updated: Date.now() }).catch(e => toast('Синхронізація: ' + e.message));
+  }
+};
+const uid = () => Math.random().toString(36).slice(2, 10);
+const norm = s => s.trim().toLowerCase();
+const $ = id => document.getElementById(id);
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', 2200);
+}
+
+// ---------- Список ----------
+function addItems(text) {
+  // "молоко, хліб і яйця" -> ["молоко","хліб","яйця"]
+  const parts = text.split(/,|;|\n|\s+(?:і|й|та|и|ещё|еще|ще)\s+/i).map(s => s.trim()).filter(Boolean);
+  let added = 0;
+  for (const p of parts) {
+    const name = p.charAt(0).toUpperCase() + p.slice(1);
+    const existing = state.list.find(i => norm(i.name) === norm(name));
+    if (existing) { existing.done = false; continue; }
+    state.list.push({ id: uid(), name, done: false });
+    added++;
+  }
+  save(); render();
+  return added;
+}
+
+function renderList() {
+  const ul = $('list'); ul.innerHTML = '';
+  const todo = state.list.filter(i => !i.done).length;
+  $('list-sub').textContent = state.list.length ? `Залишилось купити: ${todo} з ${state.list.length}` : '';
+  if (!state.list.length) { ul.innerHTML = '<div class="empty">Список порожній. Напиши або скажи, що купити.</div>'; return; }
+  const sorted = [...state.list].sort((a, b) => a.done - b.done);
+  for (const item of sorted) {
+    const li = document.createElement('li'); if (item.done) li.className = 'done';
+    const c = document.createElement('div'); c.className = 'check'; c.textContent = item.done ? '✓' : '';
+    const n = document.createElement('div'); n.className = 'name'; n.textContent = item.name;
+    const d = document.createElement('button'); d.className = 'del'; d.textContent = '×';
+    c.addEventListener('click', () => { item.done = !item.done; save(); render(); });
+    n.addEventListener('click', () => { item.done = !item.done; save(); render(); });
+    d.addEventListener('click', () => { state.list = state.list.filter(i => i !== item); save(); render(); });
+    li.append(c, n, d); ul.append(li);
+  }
+}
+
+$('new-item').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.value.trim()) { addItems(e.target.value); e.target.value = ''; }
+});
+$('clear-done').addEventListener('click', () => { state.list = state.list.filter(i => !i.done); save(); render(); });
+
+// ---------- Голосовий ввід ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+$('mic').addEventListener('click', () => {
+  if (!SR) {
+    toast('Натисни на поле вводу і скористайся мікрофоном на клавіатурі iPhone');
+    $('new-item').focus(); return;
+  }
+  if (rec) { rec.stop(); return; }
+  rec = new SR();
+  rec.lang = 'uk-UA';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.onresult = e => {
+    const text = Array.from(e.results).map(r => r[0].transcript).join(' ');
+    $('new-item').value = text;
+    if (e.results[e.results.length - 1].isFinal) {
+      const n = addItems(text); $('new-item').value = '';
+      toast(n ? `Додано: ${n}` : 'Вже є у списку');
+    }
+  };
+  rec.onerror = e => toast('Голос: ' + (e.error === 'not-allowed' ? 'дозволь мікрофон у налаштуваннях' : e.error));
+  rec.onend = () => { rec = null; $('mic').classList.remove('rec'); };
+  rec.start(); $('mic').classList.add('rec'); toast('Слухаю… скажи, що купити');
+});
+
+// ---------- Назва товару по штрихкоду (Open Food Facts) ----------
+async function lookup(code) {
+  if (state.pantry[code]) return state.pantry[code].name;
+  try {
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name_uk,product_name_ru,product_name,brands`);
+    const j = await r.json();
+    const p = j.product || {};
+    const name = p.product_name_uk || p.product_name_ru || p.product_name;
+    if (name) return p.brands ? `${name} (${p.brands.split(',')[0]})` : name;
+  } catch (e) {}
+  return prompt(`Товар ${code} не знайдено в базі. Як він називається?`) || null;
+}
+
+// ---------- Сканер ----------
+let reader = null, scanMode = null, lastCode = null, busy = false;
+function openScanner(mode) {
+  if (!window.ZXing) { toast('Сканер не завантажився. Перевір інтернет.'); return; }
+  scanMode = mode; lastCode = null;
+  $('scanner').classList.add('open');
+  $('scan-status').textContent = mode === 'buy' ? 'Скануй куплене' : 'Скануй, що лишилось вдома';
+  reader = new ZXing.BrowserMultiFormatReader();
+  reader.decodeFromConstraints({ video: { facingMode: 'environment' } }, $('video'), async (result) => {
+    if (!result || busy) return;
+    const code = result.getText();
+    if (code === lastCode) return;
+    lastCode = code; busy = true;
+    if (navigator.vibrate) navigator.vibrate(60);
+    try { await onScan(code); } finally { busy = false; }
+  }).catch(err => { toast('Немає доступу до камери'); closeScanner(); });
+}
+function closeScanner() {
+  if (reader) { reader.reset(); reader = null; }
+  $('scanner').classList.remove('open'); render();
+}
+$('scan-close').addEventListener('click', closeScanner);
+$('scan-buy').addEventListener('click', () => openScanner('buy'));
+
+async function onScan(code) {
+  const name = await lookup(code);
+  if (!name) return;
+  if (scanMode === 'buy') {
+    state.pantry[code] = { code, name, added: Date.now() };
+    // Відмітити у списку: збіг за штрихкодом або за назвою
+    const match = state.list.find(i => !i.done && (i.code === code || norm(name).includes(norm(i.name)) || norm(i.name).includes(norm(name))));
+    if (match) { match.done = true; match.code = code; $('scan-status').textContent = `✓ ${match.name} куплено`; }
+    else { $('scan-status').textContent = `+ ${name} додано у «Вдома»`; }
+  } else {
+    if (!state.pantry[code]) state.pantry[code] = { code, name, added: Date.now() };
+    state.audit.seen[code] = true;
+    $('scan-status').textContent = `✓ ${name} є вдома`;
+  }
+  save();
+}
+
+// ---------- Вдома ----------
+function renderPantry() {
+  const ul = $('pantry'); ul.innerHTML = '';
+  const items = Object.values(state.pantry);
+  if (!items.length) { ul.innerHTML = '<div class="empty">Поки порожньо. Скануй покупки на вкладці «Купити».</div>'; return; }
+  for (const p of items.sort((a, b) => a.name.localeCompare(b.name))) {
+    const li = document.createElement('li');
+    const n = document.createElement('div'); n.className = 'name'; n.textContent = p.name;
+    const m = document.createElement('div'); m.className = 'meta'; m.textContent = p.code;
+    n.append(document.createElement('br'), m);
+    const d = document.createElement('button'); d.className = 'del'; d.textContent = '×';
+    d.addEventListener('click', () => { delete state.pantry[p.code]; save(); render(); });
+    li.append(n, d); ul.append(li);
+  }
+}
+
+// ---------- Ревізія ----------
+function renderAudit() {
+  const box = $('audit-body'); box.innerHTML = '';
+  const items = Object.values(state.pantry);
+  if (!state.audit) {
+    if (!items.length) { box.innerHTML = '<div class="empty">Спершу відскануй покупки, щоб було з чим порівнювати.</div>'; return; }
+    const a = document.createElement('div'); a.className = 'actions';
+    const b = document.createElement('button'); b.textContent = '🔍 Почати ревізію';
+    b.addEventListener('click', () => { state.audit = { started: Date.now(), seen: {} }; save(); render(); openScanner('audit'); });
+    a.append(b); box.append(a); return;
+  }
+  const missing = items.filter(p => !state.audit.seen[p.code]);
+  const a = document.createElement('div'); a.className = 'actions';
+  const scan = document.createElement('button'); scan.textContent = '📷 Сканувати далі';
+  scan.addEventListener('click', () => openScanner('audit'));
+  a.append(scan); box.append(a);
+
+  const h = document.createElement('h2'); h.textContent = `Не знайдено вдома (${missing.length})`; box.append(h);
+  const ul = document.createElement('ul');
+  const picked = new Set(missing.map(p => p.code));
+  for (const p of items) {
+    const seen = !!state.audit.seen[p.code];
+    const li = document.createElement('li'); if (seen) li.className = 'seen';
+    const c = document.createElement('div'); c.className = 'check'; c.textContent = seen ? '✓' : '';
+    const n = document.createElement('div'); n.className = 'name'; n.textContent = p.name;
+    const m = document.createElement('div'); m.className = 'meta'; m.textContent = seen ? 'є вдома' : 'купити знову?';
+    n.append(document.createElement('br'), m);
+    li.append(c, n);
+    if (!seen) {
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.style.transform = 'scale(1.4)';
+      cb.addEventListener('change', () => cb.checked ? picked.add(p.code) : picked.delete(p.code));
+      li.append(cb);
+    }
+    ul.append(li);
+  }
+  box.append(ul);
+  const f = document.createElement('div'); f.className = 'actions';
+  const done = document.createElement('button'); done.textContent = 'Завершити: додати відмічене у список';
+  done.addEventListener('click', () => {
+    let n = 0;
+    for (const code of picked) {
+      const p = state.pantry[code];
+      if (!state.list.some(i => !i.done && (i.code === code || norm(i.name) === norm(p.name)))) {
+        state.list.push({ id: uid(), name: p.name, code, done: false }); n++;
+      }
+      delete state.pantry[code]; // закінчилось — прибираємо із запасів
+    }
+    state.audit = null; save(); render(); toast(`Додано у список: ${n}`); switchTab('list');
+  });
+  const cancel = document.createElement('button'); cancel.className = 'ghost'; cancel.textContent = 'Скасувати';
+  cancel.addEventListener('click', () => { state.audit = null; save(); render(); });
+  f.append(done, cancel); box.append(f);
+}
+
+// ---------- Вкладки ----------
+function switchTab(t) {
+  for (const s of ['list', 'home', 'audit']) $('tab-' + s).hidden = s !== t;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+}
+document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+// ---------- Спільний список для кількох телефонів (Firebase Firestore) ----------
+// Вставте сюди конфіг свого Firebase-проєкту (Project settings → Your apps → Web app).
+const FIREBASE_CONFIG = null;
+const FAMILY_KEY = 'shopping-app-family';
+
+function familyCode() {
+  const fromUrl = new URLSearchParams(location.search).get('family');
+  if (fromUrl) { localStorage.setItem(FAMILY_KEY, fromUrl); history.replaceState(null, '', location.pathname); }
+  let code = localStorage.getItem(FAMILY_KEY);
+  if (!code) {
+    const a = new Uint8Array(12); crypto.getRandomValues(a);
+    code = Array.from(a, b => b.toString(36).padStart(2, '0')).join('').slice(0, 16);
+    localStorage.setItem(FAMILY_KEY, code);
+  }
+  return code;
+}
+
+function renderSync() {
+  const box = $('sync'); box.innerHTML = '';
+  if (!FIREBASE_CONFIG) { box.textContent = 'Спільний список ще не налаштовано: дані тільки на цьому телефоні.'; return; }
+  const link = `${location.origin}${location.pathname}?family=${familyCode()}`;
+  const t = document.createElement('div'); t.textContent = '👨‍👩‍👧 Спільний список увімкнено. Щоб підключити інший телефон, відкрий на ньому це посилання:';
+  const b = document.createElement('button'); b.className = 'ghost'; b.style.marginTop = '8px'; b.textContent = 'Поділитися посиланням';
+  b.addEventListener('click', async () => {
+    if (navigator.share) { try { await navigator.share({ title: 'Покупки', url: link }); } catch (e) {} }
+    else { await navigator.clipboard.writeText(link); toast('Посилання скопійовано'); }
+  });
+  box.append(t, b);
+}
+
+async function startSync() {
+  if (!FIREBASE_CONFIG) return;
+  const load = src => new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = fail; document.head.append(s); });
+  try {
+    await load('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
+    await load('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js');
+  } catch (e) { toast('Немає інтернету: працюю офлайн'); return; }
+  firebase.initializeApp(FIREBASE_CONFIG);
+  const db = firebase.firestore();
+  db.enablePersistence().catch(() => {});
+  remoteDoc = db.collection('families').doc(familyCode());
+  let first = true;
+  remoteDoc.onSnapshot(snap => {
+    if (snap.metadata.hasPendingWrites) return;
+    if (!snap.exists) { if (first) save(); first = false; return; } // перший телефон заливає свої дані
+    const d = snap.data();
+    applyingRemote = true;
+    state.list = d.list || []; state.pantry = d.pantry || {}; state.audit = d.audit || null;
+    save(); applyingRemote = false;
+    first = false;
+    if (!$('scanner').classList.contains('open')) render();
+  }, e => toast('Синхронізація: ' + e.message));
+}
+
+function render() { renderList(); renderPantry(); renderAudit(); renderSync(); }
+render();
+startSync();
+</script>
+</body>
+</html>
