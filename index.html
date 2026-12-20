@@ -152,46 +152,58 @@ $('clear-done').addEventListener('click', () => { state.list = state.list.filter
 
 // ---------- Голосовий ввід ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null;
-// На iPhone Safari часто не надсилає «фінальний» результат і просто завершує запис,
-// тому додаємо те, що почули, коли запис закінчився, а зупиняємо самі після паузи.
-let heard = '', silenceTimer = null;
-function stopRec() { clearTimeout(silenceTimer); if (rec) { try { rec.stop(); } catch (e) {} } }
+// На iPhone Safari розпізнавання глючить: іноді не надсилає фінальний результат,
+// а іноді взагалі не викликає onend після stop(), і кнопка «зависає».
+// Тому кожен запис — окремий сеанс, який ми завершуємо самі, не чекаючи браузер.
+let session = null;
+function startVoice() {
+  const s = { rec: new SR(), heard: '', done: false, timers: [] };
+  session = s;
+  const finish = () => {
+    if (s.done) return;
+    s.done = true;
+    s.timers.forEach(clearTimeout);
+    try { s.rec.abort(); } catch (e) {}
+    if (session === s) { session = null; $('mic').classList.remove('rec'); }
+    if (s.heard) {
+      const n = addItems(s.heard); $('new-item').value = '';
+      toast(n ? `Додано: ${n}` : 'Вже є у списку');
+    }
+  };
+  s.stop = () => {
+    if (s.done) return;
+    try { s.rec.stop(); } catch (e) {}
+    s.timers.push(setTimeout(finish, 800)); // якщо браузер так і не відповість
+  };
+  let silence = null;
+  s.rec.lang = 'uk-UA';
+  s.rec.interimResults = true;
+  s.rec.continuous = false;
+  s.rec.onresult = e => {
+    s.heard = Array.from(e.results).map(r => r[0].transcript).join(' ').trim();
+    $('new-item').value = s.heard;
+    clearTimeout(silence);
+    silence = setTimeout(s.stop, 1500); // 1,5 с тиші — закінчили
+    s.timers.push(silence);
+  };
+  s.rec.onerror = e => {
+    if (e.error === 'no-speech') toast('Не почув, спробуй ще раз');
+    else if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Дозволь мікрофон і розпізнавання мовлення в налаштуваннях');
+    else if (e.error !== 'aborted') toast('Голос: ' + e.error);
+    finish();
+  };
+  s.rec.onend = finish;
+  try { s.rec.start(); } catch (e) { finish(); toast('Мікрофон зайнятий, спробуй ще раз'); return; }
+  $('mic').classList.add('rec'); toast('Слухаю… скажи, що купити');
+  s.timers.push(setTimeout(s.stop, 10000)); // максимум 10 с на один запис
+}
 $('mic').addEventListener('click', () => {
   if (!SR) {
     toast('Натисни на поле вводу і скористайся мікрофоном на клавіатурі iPhone');
     $('new-item').focus(); return;
   }
-  if (rec) { stopRec(); return; } // друге натискання: «готово»
-  heard = '';
-  rec = new SR();
-  rec.lang = 'uk-UA';
-  rec.interimResults = true;
-  rec.continuous = true;
-  rec.maxAlternatives = 1;
-  rec.onresult = e => {
-    heard = Array.from(e.results).map(r => r[0].transcript).join(' ').trim();
-    $('new-item').value = heard;
-    clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(stopRec, 1800); // 1,8 с тиші — закінчили
-  };
-  rec.onerror = e => {
-    if (e.error === 'no-speech') toast('Не почув, спробуй ще раз');
-    else if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Дозволь мікрофон і розпізнавання мовлення в налаштуваннях');
-    else if (e.error !== 'aborted') toast('Голос: ' + e.error);
-  };
-  rec.onend = () => {
-    clearTimeout(silenceTimer);
-    rec = null; $('mic').classList.remove('rec');
-    if (heard) {
-      const n = addItems(heard); $('new-item').value = '';
-      toast(n ? `Додано: ${n}` : 'Вже є у списку');
-      heard = '';
-    }
-  };
-  try { rec.start(); } catch (e) { rec = null; toast('Мікрофон зайнятий, спробуй ще раз'); return; }
-  $('mic').classList.add('rec'); toast('Слухаю… скажи, що купити');
-  silenceTimer = setTimeout(stopRec, 8000); // якщо взагалі нічого не сказали
+  if (session) { session.stop(); return; } // друге натискання: «готово»
+  startVoice();
 });
 
 // ---------- Назва товару по штрихкоду (Open Food Facts) ----------
