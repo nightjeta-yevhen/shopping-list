@@ -67,7 +67,10 @@
   .store-h h2 { margin:0; }
   .store-h a { font-size:13px; color:var(--accent); text-decoration:none; }
   #rsheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
-  #rsheet.open { display:flex; }
+  #rsheet.open, #psheet.open { display:flex; }
+  #psheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
+  #psheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
+  #psheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
   #rsheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
   #rsheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
   #rsheet select, #rsheet input { font-size:16px; padding:8px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); }
@@ -108,7 +111,7 @@
 
 <section id="tab-archive" hidden>
   <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список.</div></header>
-  <div class="actions"><button id="receipt-btn">🧾 Додати чек (фото)</button></div>
+  <div class="actions"><button id="receipt-btn">🧾 Фото чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
   <input type="file" id="receipt-file" accept="image/*" hidden>
   <div id="stats"></div>
   <div id="archive-body"></div>
@@ -139,6 +142,11 @@
   <ul id="r-items"></ul>
   <div class="actions"><button class="ghost" id="r-add">+ Позиція</button></div>
   <div class="totals" id="r-total"></div>
+</div></div>
+<div id="psheet" class="sheetlike"><div class="panel">
+  <div class="top"><b style="flex:1">Електронний чек</b><button class="ghost" id="p-cancel">Скасувати</button><button id="p-ok">Далі</button></div>
+  <div class="sub" style="padding:0 16px 8px">Відкрий посилання на чек (Сільпо надсилає його в застосунку чи SMS), виділи весь текст, скопіюй і встав сюди. Можна вставити й саме посилання, я його відкрию.</div>
+  <div style="padding:0 16px"><textarea id="p-text" rows="10" style="width:100%;font-size:15px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text)"></textarea></div>
 </div></div>
 <div id="toast"></div>
 
@@ -594,13 +602,17 @@ function prepareImage(file) {
   });
 }
 
-const SKIP = /(сума|до сплати|разом|решта|готівк|картк|безготів|пдв|акциз|касир|фіскал|дякуємо|знижк|оплат|термінал|rrn|auth|бонус|балів|www|http|(^|[\s:])(чек|каса|фн|зн|пн|ід|id|дата|час|тов|вул|тел|код)([\s:.№#]|$))/i;
-const PRICE_END = /(-?\d{1,5}[.,]\d{2})\s*[A-ZА-ЯІЇЄ]?\s*$/;
+const SKIP = /(сума|до сплати|разом|решта|готівк|картк|безготів|пдв|акциз|касир|фіскал|дякуємо|знижк|оплат|термінал|rrn|auth|бонус|балів|www|http|доставк|(^|[\s:])(чек|каса|фн|зн|пн|ід|id|дата|час|тов|вул|тел|код)([\s:.№#]|$))/i;
+const PRICE_END = /(-?\d{1,5}[.,]\d{2})\s*[A-ZА-ЯІЇЄ/+]{0,4}\s*$/;
+// «Сир220PresСирТр5%Ван» → «Сир 220 Pres Сир Тр 5% Ван»
+const prettify = s => s.replace(/([a-zа-яіїєґ%])([A-ZА-ЯІЇЄҐ0-9])/g, '$1 $2').replace(/(\d)([A-Za-zА-Яа-яІіЇїЄєҐґ])/g, '$1 $2').replace(/\s+/g, ' ').trim();
 function parseReceipt(text) {
   const lines = text.split('\n').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const items = []; let pending = '';
+  const items = []; let pending = '', code = null;
   for (const raw of lines) {
-    if (/^(сума|до сплати|разом)/i.test(raw)) break;
+    if (/^(сума|до сплати|разом|підсумок)/i.test(raw)) break;
+    const bc = raw.match(/^шк\s*(\d{6,14})$/i);
+    if (bc) { code = bc[1]; continue; }
     const m = raw.match(PRICE_END);
     if (!m) { if (!SKIP.test(raw) && /[а-яіїєa-z]{3}/i.test(raw) && raw.length < 60) pending = raw; continue; }
     let name = raw.slice(0, m.index).trim();
@@ -609,13 +621,42 @@ function parseReceipt(text) {
     if (/^\d+([.,]\d+)?\s*[xх*]\s*\d/i.test(name) || name.length < 3) name = pending;
     if (!name || SKIP.test(name) || price <= 0) { pending = ''; continue; }
     name = name.replace(/^\d{4,}\s*/, '').replace(/\s*\d+([.,]\d+)?\s*[xх*]\s*\d+[.,]\d{2}\s*$/i, '').trim();
-    items.push({ name: name.charAt(0).toUpperCase() + name.slice(1).toLowerCase(), price });
-    pending = '';
+    name = prettify(name);
+    const letters = name.replace(/[^A-Za-zА-Яа-яІіЇїЄєҐґ]/g, ''), upper = letters.replace(/[^A-ZА-ЯІЇЄҐ]/g, '');
+    if (letters && upper.length / letters.length > 0.7) name = name.toLowerCase(); // ЧЕКИ КАПСОМ → звичайний текст
+    items.push({ name: name.charAt(0).toUpperCase() + name.slice(1), price, code });
+    pending = ''; code = null;
   }
   return items;
 }
 
 let draft = null;
+function fillDraftFromText(text) {
+  draft.items = parseReceipt(text);
+  const low = text.toLowerCase();
+  for (const [k, s] of Object.entries(STORES)) if (low.includes(s.name.toLowerCase()) || (k === 'atb' && /атб/.test(low))) { draft.store = k; break; }
+  const dm = text.match(/(\d{2})\.(\d{2})\.(\d{4})/);
+  if (dm) { const t = new Date(`${dm[3]}-${dm[2]}-${dm[1]}T12:00:00`).getTime(); if (!isNaN(t) && t <= Date.now() + 864e5) draft.at = t; }
+}
+
+// Електронний чек: користувач копіює текст сторінки чека і вставляє сюди
+$('receipt-paste-btn').addEventListener('click', () => { $('psheet').classList.add('open'); $('p-text').value = ''; $('p-text').focus(); });
+$('p-cancel').addEventListener('click', () => $('psheet').classList.remove('open'));
+$('p-ok').addEventListener('click', () => {
+  const text = $('p-text').value.trim();
+  if (!text) return;
+  if (/^https?:\/\/\S+$/.test(text)) {
+    window.open(text, '_blank', 'noopener');
+    toast('Відкрив чек. Там: виділи весь текст, скопіюй і встав сюди');
+    $('p-text').value = ''; return;
+  }
+  $('psheet').classList.remove('open');
+  draft = { id: uid(), at: Date.now(), store: '', items: [] };
+  fillDraftFromText(text);
+  openReceipt(null);
+  renderReceipt();
+  if (!draft.items.length) toast('Не знайшов позицій. Перевір, що скопійовано весь чек.');
+});
 $('receipt-btn').addEventListener('click', () => $('receipt-file').click());
 $('receipt-file').addEventListener('change', async e => {
   const file = e.target.files[0]; e.target.value = '';
@@ -630,9 +671,7 @@ $('receipt-file').addEventListener('change', async e => {
       logger: m => { const el = $('r-progress'); if (el && m.status === 'recognizing text') el.textContent = `Розпізнаю чек… ${Math.round(m.progress * 100)}%`; }
     });
     const text = res.data.text;
-    draft.items = parseReceipt(text);
-    const low = text.toLowerCase();
-    for (const [k, s] of Object.entries(STORES)) if (low.includes(s.name.toLowerCase()) || (k === 'atb' && /атб/.test(low))) { draft.store = k; break; }
+    fillDraftFromText(text);
     if (!draft.items.length) toast('Не вдалося розібрати позиції. Додай їх вручну або сфотографуй рівніше.');
   } catch (err) {
     toast('Не вдалося розпізнати чек. Перевір інтернет.');
@@ -645,12 +684,14 @@ function openReceipt(imgUrl) {
   const o0 = document.createElement('option'); o0.value = ''; o0.textContent = 'Магазин?'; sel.append(o0);
   for (const [k, s] of Object.entries(STORES)) { const o = document.createElement('option'); o.value = k; o.textContent = s.name; sel.append(o); }
   const o1 = document.createElement('option'); o1.value = 'other'; o1.textContent = 'Інший'; sel.append(o1);
-  $('r-date').value = new Date(draft.at - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  setDraftDate();
   $('r-img').src = imgUrl || ''; $('r-img').hidden = !imgUrl;
   $('rsheet').classList.add('open');
 }
+function setDraftDate() { $('r-date').value = new Date(draft.at - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }
 function renderReceipt() {
   $('r-store').value = draft.store || '';
+  setDraftDate();
   const ul = $('r-items'); ul.innerHTML = '';
   draft.items.forEach((it, idx) => {
     const li = document.createElement('li');
@@ -667,6 +708,7 @@ function renderReceipt() {
 function updateReceiptTotal() { $('r-total').textContent = `Разом: ${money(draft.items.reduce((a, i) => a + (i.price || 0), 0))} · позицій: ${draft.items.length}`; }
 $('r-add').addEventListener('click', () => { draft.items.push({ name: '', price: 0 }); renderReceipt(); const ins = $('r-items').querySelectorAll('input.n'); ins[ins.length - 1].focus(); });
 $('r-store').addEventListener('change', e => { draft.store = e.target.value; });
+$('r-date').addEventListener('change', e => { if (e.target.value) draft.at = new Date(e.target.value + 'T12:00:00').getTime(); });
 $('r-cancel').addEventListener('click', () => { draft = null; $('rsheet').classList.remove('open'); });
 $('r-save').addEventListener('click', () => {
   const items = draft.items.filter(i => i.name && i.price > 0);
@@ -675,7 +717,7 @@ $('r-save').addEventListener('click', () => {
   const store = draft.store || null;
   const rec = { id: draft.id, at: day, store, total: items.reduce((a, i) => a + i.price, 0), items };
   state.receipts.push(rec);
-  for (const it of items) state.history.push({ id: uid(), name: it.name, at: day, store, price: it.price, receipt: rec.id });
+  for (const it of items) state.history.push({ id: uid(), name: it.name, at: day, store, price: it.price, code: it.code || null, receipt: rec.id });
   save(); draft = null; $('rsheet').classList.remove('open'); render();
   toast(`Чек збережено: ${items.length} поз., ${money(rec.total)}`);
 });
