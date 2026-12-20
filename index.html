@@ -153,27 +153,45 @@ $('clear-done').addEventListener('click', () => { state.list = state.list.filter
 // ---------- Голосовий ввід ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
+// На iPhone Safari часто не надсилає «фінальний» результат і просто завершує запис,
+// тому додаємо те, що почули, коли запис закінчився, а зупиняємо самі після паузи.
+let heard = '', silenceTimer = null;
+function stopRec() { clearTimeout(silenceTimer); if (rec) { try { rec.stop(); } catch (e) {} } }
 $('mic').addEventListener('click', () => {
   if (!SR) {
     toast('Натисни на поле вводу і скористайся мікрофоном на клавіатурі iPhone');
     $('new-item').focus(); return;
   }
-  if (rec) { rec.stop(); return; }
+  if (rec) { stopRec(); return; } // друге натискання: «готово»
+  heard = '';
   rec = new SR();
   rec.lang = 'uk-UA';
   rec.interimResults = true;
-  rec.continuous = false;
+  rec.continuous = true;
+  rec.maxAlternatives = 1;
   rec.onresult = e => {
-    const text = Array.from(e.results).map(r => r[0].transcript).join(' ');
-    $('new-item').value = text;
-    if (e.results[e.results.length - 1].isFinal) {
-      const n = addItems(text); $('new-item').value = '';
+    heard = Array.from(e.results).map(r => r[0].transcript).join(' ').trim();
+    $('new-item').value = heard;
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(stopRec, 1800); // 1,8 с тиші — закінчили
+  };
+  rec.onerror = e => {
+    if (e.error === 'no-speech') toast('Не почув, спробуй ще раз');
+    else if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Дозволь мікрофон і розпізнавання мовлення в налаштуваннях');
+    else if (e.error !== 'aborted') toast('Голос: ' + e.error);
+  };
+  rec.onend = () => {
+    clearTimeout(silenceTimer);
+    rec = null; $('mic').classList.remove('rec');
+    if (heard) {
+      const n = addItems(heard); $('new-item').value = '';
       toast(n ? `Додано: ${n}` : 'Вже є у списку');
+      heard = '';
     }
   };
-  rec.onerror = e => toast('Голос: ' + (e.error === 'not-allowed' ? 'дозволь мікрофон у налаштуваннях' : e.error));
-  rec.onend = () => { rec = null; $('mic').classList.remove('rec'); };
-  rec.start(); $('mic').classList.add('rec'); toast('Слухаю… скажи, що купити');
+  try { rec.start(); } catch (e) { rec = null; toast('Мікрофон зайнятий, спробуй ще раз'); return; }
+  $('mic').classList.add('rec'); toast('Слухаю… скажи, що купити');
+  silenceTimer = setTimeout(stopRec, 8000); // якщо взагалі нічого не сказали
 });
 
 // ---------- Назва товару по штрихкоду (Open Food Facts) ----------
@@ -309,7 +327,15 @@ document.querySelectorAll('nav button').forEach(b => b.addEventListener('click',
 
 // ---------- Спільний список для кількох телефонів (Firebase Firestore) ----------
 // Вставте сюди конфіг свого Firebase-проєкту (Project settings → Your apps → Web app).
-const FIREBASE_CONFIG = null;
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBAkVvxRQ-oZctNXJrJTZCgdm-qiDPkUUU",
+  authDomain: "magazin-1afb8.firebaseapp.com",
+  projectId: "magazin-1afb8",
+  storageBucket: "magazin-1afb8.firebasestorage.app",
+  messagingSenderId: "194731809264",
+  appId: "1:194731809264:web:b329e316e5ac9244a82535"
+};
+const SYNC_ENABLED = false; // увімкнемо, коли дійдемо до спільного списку
 const FAMILY_KEY = 'shopping-app-family';
 
 function familyCode() {
@@ -326,7 +352,7 @@ function familyCode() {
 
 function renderSync() {
   const box = $('sync'); box.innerHTML = '';
-  if (!FIREBASE_CONFIG) { box.textContent = 'Спільний список ще не налаштовано: дані тільки на цьому телефоні.'; return; }
+  if (!FIREBASE_CONFIG || !SYNC_ENABLED) { box.textContent = 'Спільний список ще не налаштовано: дані тільки на цьому телефоні.'; return; }
   const link = `${location.origin}${location.pathname}?family=${familyCode()}`;
   const t = document.createElement('div'); t.textContent = '👨‍👩‍👧 Спільний список увімкнено. Щоб підключити інший телефон, відкрий на ньому це посилання:';
   const b = document.createElement('button'); b.className = 'ghost'; b.style.marginTop = '8px'; b.textContent = 'Поділитися посиланням';
@@ -338,7 +364,7 @@ function renderSync() {
 }
 
 async function startSync() {
-  if (!FIREBASE_CONFIG) return;
+  if (!FIREBASE_CONFIG || !SYNC_ENABLED) return;
   const load = src => new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = fail; document.head.append(s); });
   try {
     await load('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
