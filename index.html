@@ -111,8 +111,8 @@
 
 <section id="tab-archive" hidden>
   <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список.</div></header>
-  <div class="actions"><button id="receipt-btn">🧾 Фото чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
-  <input type="file" id="receipt-file" accept="image/*" hidden>
+  <div class="actions"><button id="receipt-btn">🧾 Фото / скріншоти чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
+  <input type="file" id="receipt-file" accept="image/*" multiple hidden>
   <div id="stats"></div>
   <div id="archive-body"></div>
 </section>
@@ -659,25 +659,94 @@ $('p-ok').addEventListener('click', () => {
 });
 $('receipt-btn').addEventListener('click', () => $('receipt-file').click());
 $('receipt-file').addEventListener('change', async e => {
-  const file = e.target.files[0]; e.target.value = '';
-  if (!file) return;
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
   draft = { id: uid(), at: Date.now(), store: '', items: [] };
-  openReceipt(URL.createObjectURL(file));
+  openReceipt(URL.createObjectURL(files[0]));
+  const progress = msg => { const el = $('r-progress'); if (el) el.textContent = msg; };
   $('r-items').innerHTML = '<div class="empty" id="r-progress">Завантажую розпізнавання… (перший раз довше)</div>';
+  let worker = null;
   try {
     await loadTesseract();
-    const canvas = await prepareImage(file);
-    const res = await Tesseract.recognize(canvas, 'ukr+rus', {
-      logger: m => { const el = $('r-progress'); if (el && m.status === 'recognizing text') el.textContent = `Розпізнаю чек… ${Math.round(m.progress * 100)}%`; }
-    });
-    const text = res.data.text;
-    fillDraftFromText(text);
-    if (!draft.items.length) toast('Не вдалося розібрати позиції. Додай їх вручну або сфотографуй рівніше.');
+    worker = await Tesseract.createWorker(['ukr', 'eng']);
+    const shots = []; let allText = '';
+    for (let i = 0; i < files.length; i++) {
+      progress(`Розпізнаю ${files.length > 1 ? `фото ${i + 1} з ${files.length}` : 'чек'}…`);
+      const img = await loadImage(files[i]);
+      const whole = await worker.recognize(toCanvas(img, 0, 1, Math.min(1, 1600 / Math.max(img.width, img.height)), true));
+      allText += '\n' + whole.data.text;
+      if (/за\s*(шт|кг)/i.test(whole.data.text)) {
+        // Скріншот із застосунку магазину (Новус): назви зліва, ціни справа
+        const nameL = ocrLines(await worker.recognize(toCanvas(img, 0.24, 0.73, 2)));
+        const priceL = ocrLines(await worker.recognize(toCanvas(img, 0.70, 0.95, 2)));
+        shots.push(parseAppShot(nameL, priceL));
+      } else {
+        shots.push(parseReceipt(whole.data.text));
+      }
+    }
+    draft.items = mergeShots(shots);
+    const meta = { ...draft }; fillDraftFromText(allText); draft.items = meta.items;
+    if (/чек\s*\d+:\d+/i.test(allText) && !draft.store) draft.store = 'novus';
+    if (!draft.items.length) toast('Не вдалося розібрати позиції. Додай їх вручну або зроби фото рівніше.');
   } catch (err) {
     toast('Не вдалося розпізнати чек. Перевір інтернет.');
-  }
+  } finally { if (worker) worker.terminate(); }
   renderReceipt();
 });
+
+function loadImage(file) {
+  return new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = fail; img.src = URL.createObjectURL(file); });
+}
+// Вирізаємо вертикальну смугу картинки (частки ширини x0..x1) і масштабуємо
+function toCanvas(img, x0, x1, scale, enhance) {
+  const sx = Math.round(img.width * x0), sw = Math.round(img.width * (x1 - x0));
+  const c = document.createElement('canvas'); c.width = Math.round(sw * scale); c.height = Math.round(img.height * scale);
+  const g = c.getContext('2d'); g.drawImage(img, sx, 0, sw, img.height, 0, 0, c.width, c.height);
+  if (enhance) {
+    const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
+    for (let i = 0; i < a.length; i += 4) { const y = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2]; const v = y > 150 ? 255 : y < 90 ? 0 : (y - 90) * 4.25; a[i] = a[i + 1] = a[i + 2] = v; }
+    g.putImageData(d, 0, 0);
+  }
+  return c;
+}
+function ocrLines(res) {
+  return (res.data.lines || []).map(l => ({ y: (l.bbox.y0 + l.bbox.y1) / 2, x: l.bbox.x0, t: l.text.trim() })).filter(l => l.t).sort((a, b) => a.y - b.y);
+}
+// Картка товару: «1 шт» / «0.306 кг», потім назва; справа стара ціна, «499.00 за кг», підсумок
+function parseAppShot(nameL, priceL) {
+  // Плашка кількості стоїть трохи правіше за назву і коротка
+  const minX = Math.min(...nameL.map(l => l.x));
+  const qty = nameL.filter(l => l.t.length <= 14 && !/чек/i.test(l.t) && (l.x >= minX + 14 || /^\d+[.,]\d+\s*кг$/i.test(l.t)));
+  const items = [];
+  qty.forEach((q, i) => {
+    const next = i + 1 < qty.length ? qty[i + 1].y : Infinity;
+    const names = nameL.filter(l => l.y > q.y + 5 && l.y < next - 5 && !qty.includes(l)).map(l => l.t);
+    const card = priceL.filter(l => l.y > q.y - 20 && l.y < next - 20);
+    // Підсумок — останній рядок картки, що закінчується числом. «99.99 за кг» (ціна за одиницю) і «© 129.00» (стара ціна) мають ще щось
+    const nums = card.filter(l => /(^|\s)\d{1,5}[.,]\d{2}$/.test(l.t));
+    if (!names.length || !nums.length) return; // картка обрізана краєм скріншота
+    const price = parseFloat(nums[nums.length - 1].t.match(/\d{1,5}[.,]\d{2}$/)[0].replace(',', '.'));
+    let name = names.join(' ').replace(/[|©@®]/g, '').replace(/\s+/g, ' ').trim();
+    const weight = q.t.match(/\d+[.,]\d+\s*кг/i);
+    items.push({ name: name.charAt(0).toUpperCase() + name.slice(1), price, qty: weight ? weight[0] : null });
+  });
+  return items;
+}
+// Скріншоти перекриваються: прибираємо однакові позиції на стику
+function mergeShots(shots) {
+  const key = it => it.name.toLowerCase().replace(/[^a-zа-яіїєґ]/g, '').slice(0, 10) + '|' + it.price;
+  const out = [];
+  for (const list of shots) {
+    let k = Math.min(out.length, list.length);
+    for (; k > 0; k--) {
+      let same = true;
+      for (let j = 0; j < k; j++) if (key(out[out.length - k + j]) !== key(list[j])) { same = false; break; }
+      if (same) break;
+    }
+    out.push(...list.slice(k));
+  }
+  return out;
+}
 
 function openReceipt(imgUrl) {
   const sel = $('r-store'); sel.innerHTML = '';
