@@ -650,8 +650,30 @@ function fillDraftFromText(text) {
   draft.items = parseReceipt(text);
   const low = text.toLowerCase();
   for (const [k, s] of Object.entries(STORES)) if (low.includes(s.name.toLowerCase()) || (k === 'atb' && /атб/.test(low))) { draft.store = k; break; }
-  const dm = text.match(/(\d{2})\.(\d{2})\.(\d{4})/);
-  if (dm) { const t = new Date(`${dm[3]}-${dm[2]}-${dm[1]}T12:00:00`).getTime(); if (!isNaN(t) && t <= Date.now() + 864e5) draft.at = t; }
+  const found = findReceiptDate(text);
+  draft.dateFound = !!found;
+  if (found) draft.at = found;
+}
+
+// Дата покупки з тексту чека: 19.12.2026, 19.12.26, 2026-12-19, 19/12/2026, «19 грудня 2026»
+const MONTHS = { січ: 1, лют: 2, бер: 3, кві: 4, тра: 5, чер: 6, лип: 7, сер: 8, вер: 9, жов: 10, лис: 11, гру: 12,
+  янв: 1, фев: 2, мар: 3, апр: 4, мая: 5, май: 5, июн: 6, июл: 7, авг: 8, сен: 9, окт: 10, ноя: 11, дек: 12 };
+function findReceiptDate(text) {
+  const t = text.replace(/\s+/g, ' ');
+  const cands = [];
+  const push = (y, m, d) => {
+    y = +y; m = +m; d = +d; if (y < 100) y += 2000;
+    if (m < 1 || m > 12 || d < 1 || d > 31) return;
+    const ts = new Date(y, m - 1, d, 12).getTime();
+    if (ts <= Date.now() + 864e5 && ts > Date.now() - 3 * 365 * 864e5) cands.push(ts);
+  };
+  for (const m of t.matchAll(/(\d{1,2})[.\/](\d{1,2})[.\/](\d{4}|\d{2})(?!\d)/g)) push(m[3], m[2], m[1]);
+  for (const m of t.matchAll(/(\d{4})-(\d{2})-(\d{2})/g)) push(m[1], m[2], m[3]);
+  for (const m of t.toLowerCase().matchAll(/(\d{1,2})\s+([а-яіїє]{3})[а-яіїє]*\.?\s*(\d{4})?/g)) if (MONTHS[m[2]]) push(m[3] || new Date().getFullYear(), MONTHS[m[2]], m[1]);
+  if (!cands.length) return null;
+  // Якщо дат кілька (дата покупки, термін акції тощо) — беремо ту, що трапляється найчастіше, а з рівних — найпізнішу
+  const freq = {}; for (const c of cands) freq[c] = (freq[c] || 0) + 1;
+  return +Object.keys(freq).sort((a, b) => freq[b] - freq[a] || b - a)[0];
 }
 
 // Електронний чек: користувач копіює текст сторінки чека і вставляє сюди
@@ -773,7 +795,11 @@ function openReceipt(imgUrl) {
   $('r-paid').value = '';
   $('rsheet').classList.add('open');
 }
-function setDraftDate() { $('r-date').value = new Date(draft.at - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }
+function setDraftDate() {
+  $('r-date').value = new Date(draft.at - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  $('r-date').style.borderColor = draft.dateFound === false ? 'var(--warn)' : '';
+  $('r-date').title = draft.dateFound ? 'Дата з чека' : 'Дату в чеку не знайдено — перевір';
+}
 function renderReceipt() {
   $('r-store').value = draft.store || '';
   setDraftDate();
