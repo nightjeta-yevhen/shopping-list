@@ -144,11 +144,12 @@
   <div class="top"><b style="flex:1">Чек</b><button class="ghost" id="r-cancel">Скасувати</button><button id="r-save">Зберегти</button></div>
   <div class="sub" style="padding:0 16px">Перевір позиції: виправ назви й ціни, зайве видали «×».</div>
   <div class="add"><select id="r-store"></select><input id="r-date" type="date"></div>
+  <div class="sub" id="r-date-note" style="padding:0 16px;color:var(--warn)" hidden></div>
   <img id="r-img" style="display:block;max-width:calc(100% - 32px);max-height:160px;margin:4px 16px;border-radius:8px;object-fit:contain">
   <ul id="r-items"></ul>
   <div class="actions"><button class="ghost" id="r-add">+ Позиція</button></div>
   <div class="totals" id="r-total"></div>
-  <div class="add"><span style="align-self:center">Сплачено фактично:</span><input id="r-paid" type="number" inputmode="decimal" step="0.01" placeholder="₴ (необов'язково)"></div>
+  <div class="add"><span style="align-self:center">Сума за чеком / сплачено:</span><input id="r-paid" type="number" inputmode="decimal" step="0.01" placeholder="₴ (необов'язково)"></div>
 </div></div>
 <div id="psheet" class="sheetlike"><div class="panel">
   <div class="top"><b style="flex:1">Електронний чек</b><button class="ghost" id="p-cancel">Скасувати</button><button id="p-ok">Далі</button></div>
@@ -650,6 +651,8 @@ function fillDraftFromText(text) {
   draft.items = parseReceipt(text);
   const low = text.toLowerCase();
   for (const [k, s] of Object.entries(STORES)) if (low.includes(s.name.toLowerCase()) || (k === 'atb' && /атб/.test(low))) { draft.store = k; break; }
+  draft.total = findReceiptTotal(text);
+  draft.discount = findDiscount(text);
   const found = findReceiptDate(text);
   draft.dateFound = !!found;
   if (found) draft.at = found;
@@ -690,6 +693,7 @@ $('p-ok').addEventListener('click', () => {
   $('psheet').classList.remove('open');
   draft = { id: uid(), at: Date.now(), store: '', items: [] };
   fillDraftFromText(text);
+  fixDuplicates(draft);
   openReceipt(null);
   renderReceipt();
   if (!draft.items.length) toast('Не знайшов позицій. Перевір, що скопійовано весь чек.');
@@ -721,8 +725,14 @@ $('receipt-file').addEventListener('change', async e => {
         shots.push(parseReceipt(whole.data.text));
       }
     }
-    draft.items = mergeShots(shots);
-    const meta = { ...draft }; fillDraftFromText(allText); draft.items = meta.items;
+    const merged = mergeShots(shots);
+    fillDraftFromText(allText); draft.items = merged;
+    if (!draft.dateFound) {
+      // На скріншотах із застосунку дати часто немає: беремо час створення файлу, якщо він не «щойно»
+      const t = Math.min(...files.map(f => f.lastModified || Date.now()));
+      if (Date.now() - t > 10 * 60e3) { draft.at = t; draft.dateFrom = 'file'; }
+    }
+    fixDuplicates(draft);
     if (/чек\s*\d+:\d+/i.test(allText) && !draft.store) draft.store = 'novus';
     if (!draft.items.length) toast('Не вдалося розібрати позиції. Додай їх вручну або зроби фото рівніше.');
   } catch (err) {
@@ -769,20 +779,73 @@ function parseAppShot(nameL, priceL) {
   });
   return items;
 }
-// Скріншоти перекриваються: прибираємо однакові позиції на стику
+// Назви з різних скріншотів розпізнаються трохи по-різному, тож порівнюємо м'яко
+const letters = s => s.toLowerCase().replace(/[^a-zа-яіїєґ]/g, '');
+function sameItem(a, b) {
+  if (Math.abs(a.price - b.price) > 0.005) return false;
+  const x = letters(a.name), y = letters(b.name);
+  if (!x || !y) return true;
+  let p = 0; while (p < x.length && p < y.length && x[p] === y[p]) p++;
+  if (p >= 5 || p >= Math.min(x.length, y.length)) return true;
+  // спільні слова
+  const wa = new Set(a.name.toLowerCase().split(/\s+/).filter(w => w.length > 3)), wb = b.name.toLowerCase().split(/\s+/).filter(w => w.length > 3);
+  return wb.filter(w => wa.has(w)).length >= Math.min(2, wb.length);
+}
+// Скріншоти перекриваються: шукаємо найдовший «хвіст» попереднього, що збігається з «головою» наступного
 function mergeShots(shots) {
-  const key = it => it.name.toLowerCase().replace(/[^a-zа-яіїєґ]/g, '').slice(0, 10) + '|' + it.price;
   const out = [];
   for (const list of shots) {
     let k = Math.min(out.length, list.length);
     for (; k > 0; k--) {
-      let same = true;
-      for (let j = 0; j < k; j++) if (key(out[out.length - k + j]) !== key(list[j])) { same = false; break; }
-      if (same) break;
+      let ok = true;
+      for (let j = 0; j < k; j++) if (!sameItem(out[out.length - k + j], list[j])) { ok = false; break; }
+      if (ok) break;
     }
     out.push(...list.slice(k));
   }
   return out;
+}
+
+// Підсумок і знижка з тексту чека
+function findReceiptTotal(text) {
+  const t = text.replace(/(\d)[ \u00a0](\d{3}[.,]\d{2})/g, '$1$2');
+  for (const re of [/до\s*сплати[^\d\n]{0,20}(\d{1,6}[.,]\d{2})/i, /(?:^|\n|\s)(?:сума|всього|разом|итого|total)[^\d\n]{0,20}(\d{1,6}[.,]\d{2})/i]) {
+    const m = t.match(re); if (m) return parseFloat(m[1].replace(',', '.'));
+  }
+  return null;
+}
+function findDiscount(text) {
+  let d = 0;
+  for (const m of text.matchAll(/знижка[^\d\n-]{0,10}-?\s*(\d{1,6}[.,]\d{2})/gi)) d += parseFloat(m[1].replace(',', '.'));
+  return d;
+}
+// Якщо позицій на суму більше, ніж у чеку, шукаємо повтори (однаковий товар і ціна поруч), прибравши які, суми зійдуться
+const TOLERANCE = 10;
+function fixDuplicates(d) {
+  d.removed = d.removed || [];
+  if (!d.total) return;
+  const sum = d.items.reduce((a, i) => a + i.price, 0);
+  let extra = sum - (d.discount || 0) - d.total;
+  if (extra <= TOLERANCE) return;
+  const cand = [];
+  d.items.forEach((it, j) => { for (let i = Math.max(0, j - 8); i < j; i++) if (sameItem(d.items[i], it)) { cand.push(j); break; } });
+  let best = null;
+  const tryRemove = idxs => {
+    const r = idxs.reduce((a, j) => a + d.items[j].price, 0);
+    const left = Math.abs(extra - r);
+    if (left <= TOLERANCE && (!best || left < best.left || (left === best.left && idxs.length < best.idxs.length))) best = { idxs, left };
+  };
+  for (let a = 0; a < cand.length; a++) {
+    tryRemove([cand[a]]);
+    for (let b = a + 1; b < cand.length; b++) {
+      tryRemove([cand[a], cand[b]]);
+      for (let c = b + 1; c < cand.length && cand.length <= 30; c++) tryRemove([cand[a], cand[b], cand[c]]);
+    }
+  }
+  if (!best) return;
+  const del = new Set(best.idxs);
+  d.removed.push(...d.items.filter((_, j) => del.has(j)));
+  d.items = d.items.filter((_, j) => !del.has(j));
 }
 
 function openReceipt(imgUrl) {
@@ -799,6 +862,9 @@ function setDraftDate() {
   $('r-date').value = new Date(draft.at - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
   $('r-date').style.borderColor = draft.dateFound === false ? 'var(--warn)' : '';
   $('r-date').title = draft.dateFound ? 'Дата з чека' : 'Дату в чеку не знайдено — перевір';
+  const note = $('r-date-note');
+  note.hidden = draft.dateFound !== false;
+  note.textContent = draft.dateFrom === 'file' ? 'У чеку немає дати, взяв дату скріншота. Перевір її.' : 'У чеку не знайшов дату, вибери її вручну.';
 }
 function renderReceipt() {
   $('r-store').value = draft.store || '';
@@ -814,19 +880,48 @@ function renderReceipt() {
     d.addEventListener('click', () => { draft.items.splice(idx, 1); renderReceipt(); });
     li.append(n, p, d); ul.append(li);
   });
+  // Прибрані як повтори — показуємо, щоб можна було повернути
+  (draft.removed || []).forEach((it, idx) => {
+    const li = document.createElement('li'); li.style.opacity = '.55';
+    const n = document.createElement('div'); n.className = 'name'; n.innerHTML = '';
+    const s = document.createElement('s'); s.textContent = `${it.name} — ${money(it.price)}`; n.append(s);
+    const m = document.createElement('div'); m.className = 'meta'; m.textContent = 'прибрано як повтор зі скріншотів'; n.append(m);
+    const b = document.createElement('button'); b.className = 'pbtn'; b.textContent = '↩';
+    b.addEventListener('click', () => { draft.items.push(it); draft.removed.splice(idx, 1); renderReceipt(); });
+    li.append(n, b); ul.append(li);
+  });
+  if (draft.total && !$('r-paid').value) $('r-paid').value = draft.total;
   updateReceiptTotal();
 }
 function updateReceiptTotal() {
   const sum = draft.items.reduce((a, i) => a + (i.price || 0), 0);
   const paid = parseFloat(String($('r-paid').value).replace(',', '.'));
-  let t = `За позиціями: ${money(sum)} · позицій: ${draft.items.length}`;
-  if (paid > 0) { const d = paid - sum; t += ` · сплачено ${money(paid)}` + (Math.abs(d) >= 0.01 ? ` (${d < 0 ? 'знижка/бонуси' : 'не вистачає позицій?'} ${money(Math.abs(d))})` : ' ✓'); }
+  const disc = draft.discount || 0;
+  let t = `За позиціями: ${money(sum)} · позицій: ${draft.items.length}`, warn = false;
+  if (paid > 0) {
+    const d = paid - (sum - disc);
+    t += ` · за чеком ${money(paid)}` + (disc ? ` (знижка ${money(disc)})` : '');
+    if (Math.abs(d) <= TOLERANCE) t += ' ✓ сходиться';
+    else { warn = true; t += d < 0 ? ` · ⚠️ позицій на ${money(-d)} більше: перевір, чи щось не задвоїлось` : ` · ⚠️ бракує позицій на ${money(d)}: можливо, не всі скріншоти`; }
+  }
+  else if (draft.items.length) t += ' · введи суму з чека нижче, і я звірю';
+  if ((draft.removed || []).length) t += ` · прибрано повторів: ${draft.removed.length}`;
   $('r-total').textContent = t;
+  $('r-total').style.color = warn ? 'var(--warn)' : '';
 }
 $('r-paid').addEventListener('input', () => updateReceiptTotal());
+// Суму ввели вручну (на скріншотах її може не бути): пробуємо прибрати повтори під неї
+$('r-paid').addEventListener('change', () => {
+  const paid = parseFloat(String($('r-paid').value).replace(',', '.'));
+  if (!(paid > 0) || !draft) return;
+  draft.total = paid;
+  const before = (draft.removed || []).length;
+  fixDuplicates(draft);
+  if (draft.removed.length !== before) renderReceipt(); else updateReceiptTotal();
+});
 $('r-add').addEventListener('click', () => { draft.items.push({ name: '', price: 0 }); renderReceipt(); const ins = $('r-items').querySelectorAll('input.n'); ins[ins.length - 1].focus(); });
 $('r-store').addEventListener('change', e => { draft.store = e.target.value; });
-$('r-date').addEventListener('change', e => { if (e.target.value) draft.at = new Date(e.target.value + 'T12:00:00').getTime(); });
+$('r-date').addEventListener('change', e => { if (e.target.value) { draft.at = new Date(e.target.value + 'T12:00:00').getTime(); $('r-date-note').hidden = true; } });
 $('r-cancel').addEventListener('click', () => { draft = null; $('rsheet').classList.remove('open'); });
 $('r-save').addEventListener('click', () => {
   const items = draft.items.filter(i => i.name && i.price > 0);
@@ -835,6 +930,7 @@ $('r-save').addEventListener('click', () => {
   const store = draft.store || null;
   const total = items.reduce((a, i) => a + i.price, 0);
   const paidIn = parseFloat(String($('r-paid').value).replace(',', '.'));
+  if (paidIn > 0 && Math.abs(paidIn - (total - (draft.discount || 0))) > TOLERANCE && !confirm(`Сума позицій (${money(total)}) не сходиться з чеком (${money(paidIn)}). Все одно зберегти?`)) return;
   const paid = paidIn > 0 ? paidIn : total;
   const k = total ? paid / total : 1; // знижка/бонуси розподіляються пропорційно на всі позиції
   const rec = { id: draft.id, at: day, store, total, paid, items };
