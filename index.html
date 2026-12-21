@@ -66,6 +66,11 @@
   .store-h { display:flex; justify-content:space-between; align-items:baseline; margin:14px 32px 0; }
   .store-h h2 { margin:0; }
   .store-h a { font-size:13px; color:var(--accent); text-decoration:none; }
+  #asheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
+  #asheet.open { display:flex; }
+  #asheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
+  #asheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
+  #asheet input[type=checkbox] { transform:scale(1.4); flex:none; }
   #rsheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
   #rsheet.open, #psheet.open { display:flex; }
   #psheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
@@ -92,6 +97,7 @@
   </div>
   <div class="actions">
     <button id="scan-buy">📷 Сканувати куплене</button>
+    <button class="ghost" id="auto-list">✨ Список на тиждень</button>
   </div>
   <div id="totals"></div>
   <ul id="list"></ul>
@@ -149,6 +155,11 @@
   <div class="sub" style="padding:0 16px 8px">Відкрий посилання на чек (Сільпо надсилає його в застосунку чи SMS), виділи весь текст, скопіюй і встав сюди. Можна вставити й саме посилання, я його відкрию.</div>
   <div style="padding:0 16px"><textarea id="p-text" rows="10" style="width:100%;font-size:15px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text)"></textarea></div>
 </div></div>
+<div id="asheet"><div class="panel">
+  <div class="top"><b style="flex:1">Список на тиждень</b><button class="ghost" id="a-cancel">Закрити</button><button id="a-add">Додати</button></div>
+  <div class="sub" style="padding:0 16px">Відміть, що додати в список. Зверху — те, що ви купуєте регулярно і що, судячи з частоти покупок, уже закінчується.</div>
+  <div id="a-body"></div>
+</div></div>
 <div id="toast"></div>
 
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
@@ -160,7 +171,7 @@ let remoteDoc = null, applyingRemote = false;
 const save = () => {
   localStorage.setItem(KEY, JSON.stringify(state));
   if (remoteDoc && !applyingRemote) {
-    remoteDoc.set({ list: state.list, pantry: state.pantry, audit: state.audit, favorites: state.favorites, history: state.history, receipts: state.receipts, updated: Date.now() }).catch(e => toast('Синхронізація: ' + e.message));
+    remoteDoc.set({ list: state.list, pantry: state.pantry, audit: state.audit, favorites: state.favorites, history: state.history, receipts: state.receipts, prefs: state.prefs, updated: Date.now() }).catch(e => toast('Синхронізація: ' + e.message));
   }
 };
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -856,6 +867,90 @@ function renderStats() {
   bars('Найбільше витрат, 30 днів', Object.values(it).sort((a, b) => b.sum - a.sum).slice(0, 8).map(x => [x.name, x.sum, `${x.n} раз`]));
 }
 
+
+// ---------- Автоматичний список на тиждень ----------
+// Скорочення з чеків Сільпо → звичайні назви
+const ABBR = { 'йог': 'Йогурт', 'бйог': 'Біойогурт', 'мол': 'Молоко', 'нап': 'Напій', 'хл': 'Хліб', 'ков': 'Ковбаса', 'м/в': 'Мінеральна вода',
+  'п': 'Пиво', 'мак': 'Макарони', 'яйц': 'Яйця', 'лав': 'Лаваш', 'бат': 'Батон', 'ковб': 'Ковбаса', 'сос': 'Сосиски', 'вироби': 'Макарони', 'вода': 'Вода',
+  'свин': 'Свинина', 'куряче': 'Курятина', 'курячі': 'Курятина', 'філе': 'Філе куряче', 'томат': 'Помідори', 'огірок': 'Огірки', 'перець': 'Перець', 'банан': 'Банани' };
+const NOT_FOOD = /^(пакет|послуга|капці|рушник|папір|засіб|сіль сп|пакети)/i;
+function productKey(name) {
+  const first = name.trim().split(/[\s\d]+/)[0].toLowerCase().replace(/[.,]/g, '');
+  return ABBR[first] ? ABBR[first].toLowerCase() : first;
+}
+function productLabel(key) { return key.charAt(0).toUpperCase() + key.slice(1); }
+
+const DEFAULT_PREFS = [
+  { who: 'Євген', note: 'мʼясне, готуємо і беремо на роботу', items: ['Свинина (лопатка/ошийок)', 'Фарш', 'Ковбаса', 'Картопля', 'Гречка', 'Рис', 'Цибуля', 'Часник'] },
+  { who: 'Дружина', note: 'ПП, спорт, легке', items: ['Філе куряче', 'Яйця', 'Сир кисломолочний', 'Огірки', 'Помідори', 'Листя салату', 'Броколі', 'Булгур', 'Вівсянка', 'Грецький йогурт'] },
+  { who: 'Дитина', note: 'вдома на вихідних і легкі вечері', items: ['Молоко', 'Манка або рисова крупа для каші', 'Буряк, капуста, морква для борщу', 'Макарони', 'Картопля фрі (заморожена)', 'Йогурт дитячий', 'Сирочки', 'Банани'] },
+];
+if (!state.prefs) state.prefs = DEFAULT_PREFS;
+
+function weeklySuggestions() {
+  const now = Date.now(), day = 864e5;
+  const groups = {};
+  for (const h of state.history) {
+    if (NOT_FOOD.test(h.name)) continue;
+    const k = productKey(h.name); if (k.length < 3) continue;
+    const g = groups[k] = groups[k] || { key: k, days: new Set(), last: 0, names: {} };
+    g.days.add(Math.floor(h.at / day)); g.last = Math.max(g.last, h.at); g.names[h.name] = (g.names[h.name] || 0) + 1;
+  }
+  const inList = new Set(state.list.filter(i => !i.done).map(i => productKey(i.name)));
+  const out = [];
+  for (const g of Object.values(groups)) {
+    if (inList.has(g.key)) continue;
+    const days = [...g.days].sort((a, b) => a - b);
+    const since = (now - g.last) / day;
+    let interval = null;
+    if (days.length >= 2) interval = (days[days.length - 1] - days[0]) / (days.length - 1);
+    // Купуєте регулярно і з останньої покупки минуло майже стільки ж, скільки зазвичай між покупками
+    const due = interval ? since >= interval * 0.8 : since >= 6;
+    if (!due && days.length < 2) continue;
+    const favName = Object.entries(g.names).sort((a, b) => b[1] - a[1])[0][0];
+    out.push({ name: productLabel(g.key), count: days.length, since: Math.round(since), interval: interval && Math.round(interval), due, example: favName });
+  }
+  return out.sort((a, b) => (b.due - a.due) || (b.count - a.count));
+}
+
+function addAutoRow(ul, name, meta, checked) {
+  const li = document.createElement('li');
+  const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = checked; cb.dataset.name = name;
+  const n = document.createElement('div'); n.className = 'name'; n.textContent = name;
+  if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; n.append(m); }
+  n.addEventListener('click', () => { cb.checked = !cb.checked; });
+  li.append(cb, n); ul.append(li);
+}
+$('auto-list').addEventListener('click', () => {
+  const body = $('a-body'); body.innerHTML = '';
+  const sug = weeklySuggestions();
+  const h1 = document.createElement('h2'); h1.textContent = 'З ваших покупок'; body.append(h1);
+  const ul1 = document.createElement('ul');
+  if (!sug.length) ul1.innerHTML = '<div class="empty">Поки мало даних. Додайте кілька чеків, і тут з\'являться регулярні покупки.</div>';
+  for (const s of sug) {
+    const meta = (s.interval ? `приблизно кожні ${s.interval} дн., ` : '') + `востаннє ${s.since} дн. тому · ${s.example}`;
+    addAutoRow(ul1, s.name, meta, s.due);
+  }
+  body.append(ul1);
+  const have = new Set([...state.list.filter(i => !i.done).map(i => productKey(i.name)), ...sug.map(s => productKey(s.name))]);
+  for (const p of state.prefs) {
+    const h = document.createElement('h2'); h.textContent = `${p.who} · ${p.note}`; body.append(h);
+    const ul = document.createElement('ul');
+    for (const it of p.items) if (!have.has(productKey(it))) addAutoRow(ul, it, null, false);
+    body.append(ul);
+  }
+  $('asheet').classList.add('open');
+});
+$('a-cancel').addEventListener('click', () => $('asheet').classList.remove('open'));
+$('a-add').addEventListener('click', () => {
+  const names = [...$('a-body').querySelectorAll('input[type=checkbox]:checked')].map(c => c.dataset.name);
+  $('asheet').classList.remove('open');
+  if (!names.length) return;
+  let n = 0;
+  for (const name of names) n += addItems(name.replace(/,/g, ' /'));
+  toast(`Додано в список: ${n}`); switchTab('list');
+});
+
 // ---------- Вдома ----------
 function renderPantry() {
   const ul = $('pantry'); ul.innerHTML = '';
@@ -988,7 +1083,7 @@ async function startSync() {
     if (!snap.exists) { if (first) save(); first = false; return; } // перший телефон заливає свої дані
     const d = snap.data();
     applyingRemote = true;
-    state.list = d.list || []; state.pantry = d.pantry || {}; state.audit = d.audit || null; state.favorites = d.favorites || {}; state.history = d.history || []; state.receipts = d.receipts || [];
+    state.list = d.list || []; state.pantry = d.pantry || {}; state.audit = d.audit || null; state.favorites = d.favorites || {}; state.history = d.history || []; state.receipts = d.receipts || []; if (d.prefs) state.prefs = d.prefs;
     save(); applyingRemote = false;
     first = false;
     if (!$('scanner').classList.contains('open')) render();
