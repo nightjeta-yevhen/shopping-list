@@ -142,6 +142,7 @@
   <ul id="r-items"></ul>
   <div class="actions"><button class="ghost" id="r-add">+ Позиція</button></div>
   <div class="totals" id="r-total"></div>
+  <div class="add"><span style="align-self:center">Сплачено фактично:</span><input id="r-paid" type="number" inputmode="decimal" step="0.01" placeholder="₴ (необов'язково)"></div>
 </div></div>
 <div id="psheet" class="sheetlike"><div class="panel">
   <div class="top"><b style="flex:1">Електронний чек</b><button class="ghost" id="p-cancel">Скасувати</button><button id="p-ok">Далі</button></div>
@@ -292,6 +293,9 @@ $('mic').addEventListener('click', () => {
 // ---------- Назва товару по штрихкоду (Open Food Facts) ----------
 async function lookup(code) {
   if (state.pantry[code]) return state.pantry[code].name;
+  // Штрихкод уже траплявся в чеках — беремо назву звідти
+  const seen = [...state.history].reverse().find(h => h.code && (h.code === code || h.code.replace(/^0+/, '') === code.replace(/^0+/, '')));
+  if (seen) return seen.name;
   try {
     const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name_uk,product_name_ru,product_name,brands`);
     const j = await r.json();
@@ -755,6 +759,7 @@ function openReceipt(imgUrl) {
   const o1 = document.createElement('option'); o1.value = 'other'; o1.textContent = 'Інший'; sel.append(o1);
   setDraftDate();
   $('r-img').src = imgUrl || ''; $('r-img').hidden = !imgUrl;
+  $('r-paid').value = '';
   $('rsheet').classList.add('open');
 }
 function setDraftDate() { $('r-date').value = new Date(draft.at - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }
@@ -774,7 +779,14 @@ function renderReceipt() {
   });
   updateReceiptTotal();
 }
-function updateReceiptTotal() { $('r-total').textContent = `Разом: ${money(draft.items.reduce((a, i) => a + (i.price || 0), 0))} · позицій: ${draft.items.length}`; }
+function updateReceiptTotal() {
+  const sum = draft.items.reduce((a, i) => a + (i.price || 0), 0);
+  const paid = parseFloat(String($('r-paid').value).replace(',', '.'));
+  let t = `За позиціями: ${money(sum)} · позицій: ${draft.items.length}`;
+  if (paid > 0) { const d = paid - sum; t += ` · сплачено ${money(paid)}` + (Math.abs(d) >= 0.01 ? ` (${d < 0 ? 'знижка/бонуси' : 'не вистачає позицій?'} ${money(Math.abs(d))})` : ' ✓'); }
+  $('r-total').textContent = t;
+}
+$('r-paid').addEventListener('input', () => updateReceiptTotal());
 $('r-add').addEventListener('click', () => { draft.items.push({ name: '', price: 0 }); renderReceipt(); const ins = $('r-items').querySelectorAll('input.n'); ins[ins.length - 1].focus(); });
 $('r-store').addEventListener('change', e => { draft.store = e.target.value; });
 $('r-date').addEventListener('change', e => { if (e.target.value) draft.at = new Date(e.target.value + 'T12:00:00').getTime(); });
@@ -784,11 +796,29 @@ $('r-save').addEventListener('click', () => {
   if (!items.length) { toast('Немає жодної позиції'); return; }
   const day = $('r-date').value ? new Date($('r-date').value + 'T12:00:00').getTime() : Date.now();
   const store = draft.store || null;
-  const rec = { id: draft.id, at: day, store, total: items.reduce((a, i) => a + i.price, 0), items };
+  const total = items.reduce((a, i) => a + i.price, 0);
+  const paidIn = parseFloat(String($('r-paid').value).replace(',', '.'));
+  const paid = paidIn > 0 ? paidIn : total;
+  const k = total ? paid / total : 1; // знижка/бонуси розподіляються пропорційно на всі позиції
+  const rec = { id: draft.id, at: day, store, total, paid, items };
   state.receipts.push(rec);
-  for (const it of items) state.history.push({ id: uid(), name: it.name, at: day, store, price: it.price, code: it.code || null, receipt: rec.id });
+  let ticked = 0;
+  for (const it of items) {
+    const h = { id: uid(), name: it.name, at: day, store, price: Math.round(it.price * k * 100) / 100, shelf: it.price, code: it.code || null, receipt: rec.id };
+    state.history.push(h);
+    // Відмічаємо куплене в списку: за штрихкодом або коли назва зі списку є початком назви з чека
+    const li = state.list.find(x => !x.done && ((it.code && x.code === it.code) || norm(it.name).startsWith(norm(x.name))));
+    if (li) {
+      li.done = true; li.histId = h.id; if (it.code) li.code = it.code; ticked++;
+      // Запам'ятовуємо, який саме товар ви берете під цією назвою і скільки він коштував
+      if (store) {
+        const fav = state.favorites[norm(li.name)] = state.favorites[norm(li.name)] || {};
+        if (!fav[store] || fav[store].manual) fav[store] = { store, manual: true, title: it.name, price: it.price, code: it.code || null, at: day };
+      }
+    }
+  }
   save(); draft = null; $('rsheet').classList.remove('open'); render();
-  toast(`Чек збережено: ${items.length} поз., ${money(rec.total)}`);
+  toast(`Чек збережено: ${items.length} поз., ${money(paid)}` + (ticked ? ` · відмічено у списку: ${ticked}` : ''));
 });
 
 // ---------- Статистика ----------
