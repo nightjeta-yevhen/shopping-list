@@ -179,9 +179,7 @@ const state = Object.assign({ list: [], pantry: {}, audit: null, favorites: {}, 
 let remoteDoc = null, applyingRemote = false;
 const save = () => {
   localStorage.setItem(KEY, JSON.stringify(state));
-  if (remoteDoc && !applyingRemote) {
-    remoteDoc.set({ list: state.list, pantry: state.pantry, audit: state.audit, favorites: state.favorites, history: state.history, receipts: state.receipts, prefs: state.prefs, updated: Date.now() }).catch(e => toast('Синхронізація: ' + e.message));
-  }
+  if (remoteDoc && !applyingRemote) pushRemote();
 };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const norm = s => s.trim().toLowerCase();
@@ -1168,11 +1166,15 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "194731809264",
   appId: "1:194731809264:web:b329e316e5ac9244a82535"
 };
-const SYNC_ENABLED = false; // увімкнемо, коли дійдемо до спільного списку
+const SYNC_ENABLED = true;
 const FAMILY_KEY = 'shopping-app-family';
+const SYNCED_KEY = 'shopping-app-synced'; // з якою сім'єю цей пристрій уже об'єднав свої дані
+const DEVICE_KEY = 'shopping-app-device';
+const deviceId = localStorage.getItem(DEVICE_KEY) || (() => { const d = uid() + uid(); localStorage.setItem(DEVICE_KEY, d); return d; })();
+const codeFrom = s => { const m = String(s || '').match(/family=([a-z0-9]{16,})/i) || String(s || '').trim().match(/^([a-z0-9]{16,})$/i); return m ? m[1].toLowerCase() : null; };
 
 function familyCode() {
-  const fromUrl = new URLSearchParams(location.search).get('family');
+  const fromUrl = codeFrom(location.search);
   if (fromUrl) { localStorage.setItem(FAMILY_KEY, fromUrl); history.replaceState(null, '', location.pathname); }
   let code = localStorage.getItem(FAMILY_KEY);
   if (!code) {
@@ -1182,18 +1184,57 @@ function familyCode() {
   }
   return code;
 }
+const familyLink = () => `${location.origin}${location.pathname}?family=${familyCode()}`;
+let syncStatus = 'Підключаюсь…';
 
 function renderSync() {
   const box = $('sync'); box.innerHTML = '';
-  if (!FIREBASE_CONFIG || !SYNC_ENABLED) { box.textContent = 'Спільний список ще не налаштовано: дані тільки на цьому телефоні.'; return; }
-  const link = `${location.origin}${location.pathname}?family=${familyCode()}`;
-  const t = document.createElement('div'); t.textContent = '👨‍👩‍👧 Спільний список увімкнено. Щоб підключити інший телефон, відкрий на ньому це посилання:';
-  const b = document.createElement('button'); b.className = 'ghost'; b.style.marginTop = '8px'; b.textContent = 'Поділитися посиланням';
+  box.style.borderLeftColor = 'var(--ok)';
+  const t = document.createElement('div');
+  t.innerHTML = '🔄 <b>Синхронізація</b>: ';
+  t.append(document.createTextNode(syncStatus));
+  const t2 = document.createElement('div'); t2.className = 'sub'; t2.style.marginTop = '6px';
+  t2.textContent = 'Щоб інший телефон, комп\'ютер чи іконка на екрані бачили той самий список, скопіюй посилання і відкрий його там (або встав у поле нижче).';
+  const row = document.createElement('div'); row.className = 'actions'; row.style.padding = '8px 0 0';
+  const b = document.createElement('button'); b.textContent = '🔗 Скопіювати посилання';
   b.addEventListener('click', async () => {
-    if (navigator.share) { try { await navigator.share({ title: 'Покупки', url: link }); } catch (e) {} }
-    else { await navigator.clipboard.writeText(link); toast('Посилання скопійовано'); }
+    try { await navigator.clipboard.writeText(familyLink()); toast('Посилання скопійовано ✓'); }
+    catch (e) { if (navigator.share) { try { await navigator.share({ title: 'Покупки', url: familyLink() }); } catch (e2) {} } else prompt('Скопіюй посилання:', familyLink()); }
   });
-  box.append(t, b);
+  row.append(b);
+  const row2 = document.createElement('div'); row2.className = 'add'; row2.style.padding = '8px 0 0';
+  const inp = document.createElement('input'); inp.placeholder = 'Встав сюди посилання з іншого пристрою'; inp.autocomplete = 'off';
+  const j = document.createElement('button'); j.textContent = 'Підключити';
+  j.addEventListener('click', () => {
+    const code = codeFrom(inp.value);
+    if (!code) { toast('Це не схоже на посилання з застосунку'); return; }
+    if (code === familyCode()) { toast('Цей пристрій уже підключено до цього списку'); return; }
+    localStorage.setItem(FAMILY_KEY, code);
+    toast('Підключаю… твої дані з цього пристрою додадуться до спільних');
+    setTimeout(() => location.reload(), 800);
+  });
+  row2.append(inp, j);
+  box.append(t, t2, row, row2);
+}
+
+let syncTimer = null, lastRev = 0, myRev = -1;
+function pushRemote() {
+  if (!remoteDoc) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    const d = {}; for (const k of DATA_FIELDS) if (state[k] !== undefined) d[k] = state[k];
+    myRev = lastRev = lastRev + 1;
+    remoteDoc.set({ data: JSON.stringify(d), rev: lastRev, by: deviceId, updated: Date.now() })
+      .then(() => { syncStatus = 'збережено ✓'; if (!$('tab-home').hidden) renderSync(); })
+      .catch(e => { syncStatus = 'помилка: ' + e.message; toast('Синхронізація: ' + e.message); });
+  }, 500);
+}
+function applyRemote(d) {
+  const r = JSON.parse(d.data || '{}');
+  applyingRemote = true;
+  for (const k of DATA_FIELDS) state[k] = r[k] !== undefined ? r[k] : (k === 'list' || k === 'history' || k === 'receipts' ? [] : k === 'audit' || k === 'prefs' ? state[k] : {});
+  save(); applyingRemote = false;
+  if (!$('scanner').classList.contains('open') && !$('rsheet').classList.contains('open')) render();
 }
 
 async function startSync() {
@@ -1202,22 +1243,47 @@ async function startSync() {
   try {
     await load('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
     await load('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js');
-  } catch (e) { toast('Немає інтернету: працюю офлайн'); return; }
+  } catch (e) { syncStatus = 'немає інтернету, працюю офлайн'; renderSync(); return; }
   firebase.initializeApp(FIREBASE_CONFIG);
   const db = firebase.firestore();
-  db.enablePersistence().catch(() => {});
-  remoteDoc = db.collection('families').doc(familyCode());
-  let first = true;
-  remoteDoc.onSnapshot(snap => {
+  try { await db.enablePersistence(); } catch (e) {}
+  const code = familyCode();
+  const docRef = db.collection('families').doc(code);
+  // Перше підключення пристрою до сім'ї: об'єднуємо його дані зі спільними, нічого не втрачаючи
+  if (localStorage.getItem(SYNCED_KEY) !== code) {
+    let snap;
+    try { snap = await docRef.get({ source: 'server' }); }
+    catch (e) { syncStatus = 'не вдалося підключитись (' + e.message + '). Спробую при наступному відкритті'; renderSync(); return; }
+    if (snap.exists) {
+      const r = JSON.parse(snap.data().data || '{}');
+      lastRev = snap.data().rev || 0;
+      state.list = mergeArr(r.list, state.list);
+      state.history = mergeArr(r.history, state.history);
+      state.receipts = mergeArr(r.receipts, state.receipts);
+      state.pantry = mergeObj(r.pantry, state.pantry);
+      state.favorites = mergeObj(r.favorites, state.favorites);
+      if (r.prefs) state.prefs = r.prefs;
+      if (r.audit && !state.audit) state.audit = r.audit;
+    }
+    localStorage.setItem(KEY + '-backup', localStorage.getItem(KEY) || '{}');
+    save(); render();
+    const d = {}; for (const k of DATA_FIELDS) if (state[k] !== undefined) d[k] = state[k];
+    myRev = lastRev = lastRev + 1;
+    try { await docRef.set({ data: JSON.stringify(d), rev: lastRev, by: deviceId, updated: Date.now() }); }
+    catch (e) { remoteDoc = null; syncStatus = 'не вдалося зберегти (' + e.message + ')'; renderSync(); return; }
+    localStorage.setItem(SYNCED_KEY, code);
+  }
+  remoteDoc = docRef;
+  docRef.onSnapshot(snap => {
     if (snap.metadata.hasPendingWrites) return;
-    if (!snap.exists) { if (first) save(); first = false; return; } // перший телефон заливає свої дані
+    if (!snap.exists) { pushRemote(); return; }
     const d = snap.data();
-    applyingRemote = true;
-    state.list = d.list || []; state.pantry = d.pantry || {}; state.audit = d.audit || null; state.favorites = d.favorites || {}; state.history = d.history || []; state.receipts = d.receipts || []; if (d.prefs) state.prefs = d.prefs;
-    save(); applyingRemote = false;
-    first = false;
-    if (!$('scanner').classList.contains('open')) render();
-  }, e => toast('Синхронізація: ' + e.message));
+    if (d.by === deviceId && d.rev === myRev) { syncStatus = 'все збережено ✓'; return; } // наш власний запис
+    lastRev = Math.max(lastRev, d.rev || 0);
+    applyRemote(d);
+    syncStatus = snap.metadata.fromCache ? 'офлайн, покажу зміни, коли з\'явиться інтернет' : 'все актуально ✓';
+    if (!$('tab-home').hidden) renderSync();
+  }, e => { syncStatus = 'помилка: ' + e.message; renderSync(); });
 }
 
 // ---------- Перенесення даних між браузерами (Телеграм, Safari, іконка на екрані) ----------
