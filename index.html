@@ -440,7 +440,15 @@ async function searchFora(q) {
   return (j.items || []).map(i => ({ store: 'fora', id: String(i.id), title: i.name, price: i.price, oldPrice: i.oldPrice,
     unit: i.unit || '', url: `https://fora.ua/product/${i.slug}` }));
 }
+// Новус і Ашан: zakaz.ua не відповідає браузеру напряму, тому йдемо через свій посередник (Cloudflare Worker)
+const ZAKAZ_PROXY = 'https://shop-prices.nightjeta.workers.dev';
+async function searchZakaz(store, q) {
+  const r = await fetch(`${ZAKAZ_PROXY}/${store}?q=${encodeURIComponent(q)}`);
+  if (!r.ok) throw new Error('proxy ' + r.status);
+  return (await r.json()).map(i => ({ ...i, store }));
+}
 const SEARCHERS = { silpo: searchSilpo, fora: searchFora };
+if (ZAKAZ_PROXY.startsWith('https://')) { SEARCHERS.novus = q => searchZakaz('novus', q); SEARCHERS.auchan = q => searchZakaz('auchan', q); }
 
 function priceLine(item) {
   const p = item.prices || {};
@@ -1470,12 +1478,13 @@ function renderTrip() {
       fav[store] = r.item.prices[store];
       save(); renderTrip();
     });
-    // Сільпо і Фора: якщо ціни ще немає, беремо перший результат пошуку на сайті
+    // Сільпо, Фора, Новус, Ашан: якщо ціни ще немає, беремо перший результат пошуку на сайті
     if (r.price == null && SEARCHERS[store]) {
       m.textContent = 'шукаю на сайті…';
       searches.push(SEARCHERS[store](r.name).then(list => {
         if (tripStore !== store || !list.length) return;
-        r.price = list[0].price; r.src = 'сайт: ' + list[0].title; r.other = null;
+        const best = list.find(x => x.inStock !== false) || list[0];
+        r.price = best.price; r.src = 'сайт: ' + best.title; r.other = null;
       }).catch(() => {}).finally(() => { fill(); renderTripTotal(); }));
     }
   }
