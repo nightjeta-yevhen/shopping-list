@@ -141,7 +141,7 @@
 </section>
 
 <section id="tab-archive" hidden>
-  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 35</span></div></header>
+  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 36</span></div></header>
   <div class="actions"><button id="receipt-btn">🧾 Фото / скріншоти чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
   <input type="file" id="receipt-file" accept="image/*" multiple hidden>
   <div id="stats"></div>
@@ -174,6 +174,7 @@
   <ul id="r-items"></ul>
   <div class="actions"><button class="ghost" id="r-add">+ Позиція</button></div>
   <div class="totals" id="r-total"></div>
+  <div class="actions" id="r-diag-box" hidden><button class="ghost" id="r-diag">🐞 Надіслати діагностику розробнику</button></div>
   <div class="add"><span style="align-self:center">Сума за чеком / сплачено:</span><input id="r-paid" type="number" inputmode="decimal" step="0.01" placeholder="₴ (необов'язково)"></div>
 </div></div>
 <div id="psheet" class="sheetlike"><div class="panel">
@@ -857,26 +858,32 @@ $('receipt-file').addEventListener('change', async e => {
     await loadTesseract();
     worker = await Tesseract.createWorker(['ukr', 'eng']);
     const shots = [], texts = [], pos = []; let allText = '', headText = '';
+    const diag = lastDiag = { v: APP_VERSION, ua: navigator.userAgent, at: new Date().toISOString(), files: [] };
     for (let i = 0; i < files.length; i++) {
       progress(`Розпізнаю ${files.length > 1 ? `фото ${i + 1} з ${files.length}` : 'чек'}…`);
-      const img = normalizeShot(await loadImage(files[i]));
+      const orig = await loadImage(files[i]), img = normalizeShot(orig);
+      const fd = { name: files[i].name, type: files[i].type, bytes: files[i].size, w: orig.naturalWidth || orig.width, h: orig.naturalHeight || orig.height, nw: img.width, nh: img.height };
+      diag.files.push(fd);
       const whole = await worker.recognize(toCanvas(img, 0, 1, Math.min(1, 1600 / Math.max(img.width, img.height)), true));
       allText += '\n' + whole.data.text; texts.push(whole.data.text); pos.push(scrollPos(img));
+      fd.pos = pos[pos.length - 1]; fd.whole = whole.data.text.slice(0, 1500);
       if (/сума|товари\s*в\s*чеку|нарахуван|картка/i.test(whole.data.text) && img.height / img.width > 1.8) {
         // Шапка чека в застосунку: дату й суму читаємо окремо, крупно і без обробки, бо на цілому скріні OCR плутає цифри («14.11.2026» → «15112026»)
         const head = await worker.recognize(cropRows(img, 0.2, 0.46, 2.5));
-        headText += head.data.text + '\n';
+        headText += head.data.text + '\n'; fd.head = head.data.text;
       }
-      if (/за\s*(шт|кг)/i.test(whole.data.text)) {
+      if (isAppShot(whole.data.text)) {
         // Скріншот із застосунку магазину (Новус): назви зліва, ціни справа
         const nameL = ocrLines(await worker.recognize(toCanvas(img, 0.24, 0.73, 2)));
         const priceL = ocrLines(await worker.recognize(toCanvas(img, 0.70, 0.95, 2)));
         shots.push(parseAppShot(nameL, priceL));
+        fd.nameL = nameL.map(l => Math.round(l.y) + ',' + Math.round(l.x) + ' ' + l.t); fd.priceL = priceL.map(l => Math.round(l.y) + ' ' + l.t);
       } else {
-        shots.push(parseReceipt(whole.data.text));
+        shots.push(parseReceipt(whole.data.text)); fd.paper = true;
       }
+      fd.items = shots[shots.length - 1].map(it => it.name.slice(0, 30) + ' ' + it.price);
     }
-    if (/за\s*(шт|кг)/i.test(allText)) shots.splice(0, shots.length, ...orderShots(shots, texts, pos));
+    if (isAppShot(allText)) shots.splice(0, shots.length, ...orderShots(shots, texts, pos));
     const merged = mergeShots(shots);
     fillDraftFromText(headText + allText); draft.items = merged;
     if (shots.length > 1 || merged.some(i => i.alt != null)) draft.shots = shots;
@@ -903,6 +910,7 @@ $('receipt-file').addEventListener('change', async e => {
   } catch (err) {
     toast('Не вдалося розпізнати чек. Перевір інтернет.');
   } finally { if (worker) worker.terminate(); }
+  $('r-diag-box').hidden = !lastDiag;
   renderReceipt();
 });
 
@@ -921,6 +929,10 @@ function cropRows(img, y0, y1, scale) {
   c.getContext('2d').drawImage(img, 0, sy, img.width, sh, 0, 0, c.width, c.height);
   return c;
 }
+// Скріншот із застосунку Новуса: є «… за шт/кг» (OCR інколи пише «3a wr») або номер чека «Чек 1029:17…»
+const isAppShot = t => /[з3z][аa]\s*(шт|кг|w|k)/i.test(t) || /(чек|yek)\s*\d{3,}:\d/i.test(t);
+const APP_VERSION = 36;
+let lastDiag = null;
 function loadImage(file) {
   return new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = fail; img.src = URL.createObjectURL(file); });
 }
@@ -1183,6 +1195,7 @@ function openReceipt(imgUrl) {
   setDraftDate();
   $('r-img').src = imgUrl || ''; $('r-img').hidden = !imgUrl;
   $('r-paid').value = '';
+  $('r-diag-box').hidden = true; lastDiag = null;
   $('rsheet').classList.add('open');
 }
 function setDraftDate() {
@@ -1255,6 +1268,18 @@ function updateReceiptTotal() {
   $('r-total').style.color = warn ? 'var(--warn)' : '';
 }
 $('r-paid').addEventListener('input', () => updateReceiptTotal());
+// Діагностика: що саме побачило розпізнавання на цьому пристрої (розміри скрінів, текст). Зберігається у вашій же базі Firebase під коротким кодом
+$('r-diag').addEventListener('click', async () => {
+  if (!lastDiag) return;
+  lastDiag.result = { items: draft.items.map(i => i.name.slice(0, 30) + ' ' + i.price), total: draft.total, at: draft.at, sum: draft.items.reduce((a, i) => a + i.price, 0) };
+  const code = 'zzdiag' + uid() + uid();
+  try {
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/(default)/documents/families/${code}?key=${FIREBASE_CONFIG.apiKey}`,
+      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { data: { stringValue: JSON.stringify(lastDiag).slice(0, 900000) } } }) });
+    if (!r.ok) throw new Error(r.status);
+    prompt('Надішли цей код розробнику:', code.slice(6));
+  } catch (e) { toast('Не вдалося надіслати діагностику: ' + e.message); }
+});
 // Суму ввели вручну (на скріншотах її може не бути): пробуємо прибрати повтори під неї
 $('r-paid').addEventListener('change', () => {
   const paid = parseFloat(String($('r-paid').value).replace(',', '.'));
