@@ -951,8 +951,41 @@ function cropRows(img, y0, y1, scale) {
 }
 // Скріншот із застосунку Новуса: є «… за шт/кг» (OCR інколи пише «3a wr») або номер чека «Чек 1029:17…»
 const isAppShot = t => /[з3z][аa]\s*(шт|кг|w|k)/i.test(t) || /(чек|yek)\s*\d{3,}:\d/i.test(t);
-const APP_VERSION = 41;
+const APP_VERSION = 42;
 let lastDiag = null;
+// ---------- Автооновлення ----------
+// Посилання завжди одне: https://nightjeta-yevhen.github.io/shopping-list/ . Застосунок сам перевіряє, чи вийшла нова версія
+// (при відкритті, при поверненні до нього і раз на 10 хвилин), і перезавантажується, лише коли нічого не відкрито й не набирається.
+if (/[?&]v=/.test(location.search) && !/family=/.test(location.search)) history.replaceState(null, '', location.pathname);
+{ const up = sessionStorage.getItem('updated-to'); if (up) { sessionStorage.removeItem('updated-to'); setTimeout(() => toast(`Оновлено до версії ${up} ✓`), 800); } }
+let newVersion = 0;
+function appBusy() {
+  if (document.querySelector('.open')) return true; // відкритий чек, список на тиждень, сканер тощо
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value) return true;
+  if (typeof session !== 'undefined' && session) return true; // голосовий ввід
+  return false;
+}
+async function applyUpdate() {
+  if (!newVersion || appBusy() || document.hidden) return;
+  if (sessionStorage.getItem('update-tried') === String(newVersion)) return; // уже пробували — не крутимось у циклі
+  sessionStorage.setItem('update-tried', String(newVersion));
+  sessionStorage.setItem('updated-to', String(newVersion));
+  try { await fetch(location.pathname, { cache: 'reload' }); } catch (e) {}
+  location.reload();
+}
+async function checkUpdate() {
+  if (document.hidden || !navigator.onLine) return;
+  try {
+    const r = await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' });
+    const m = (await r.text()).match(/const APP_VERSION = (\d+);/);
+    if (m && +m[1] > APP_VERSION) { newVersion = +m[1]; applyUpdate(); }
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+setInterval(() => { if (newVersion) applyUpdate(); else checkUpdate(); }, 60 * 1000 * 10);
+setInterval(() => { if (newVersion) applyUpdate(); }, 15 * 1000); // нова версія чекає, поки закриєте чек чи список
+setTimeout(checkUpdate, 2000);
 function loadImage(file) {
   return new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = fail; img.src = URL.createObjectURL(file); });
 }
