@@ -73,7 +73,13 @@
   #asheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
   #asheet input[type=checkbox] { transform:scale(1.4); flex:none; }
   #rsheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
-  #rsheet.open, #psheet.open, #tsheet.open { display:flex; }
+  #rsheet.open, #psheet.open, #tsheet.open, #csheet.open { display:flex; }
+  #csheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
+  #csheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
+  #csheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
+  #csheet li input[type=text] { font-size:16px; padding:6px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); min-width:0; }
+  #csheet input[type=checkbox] { transform:scale(1.4); flex:none; }
+  .qty { color:var(--muted); font-weight:400; }
   #tsheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
   #tsheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
   #tsheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
@@ -108,6 +114,7 @@
     <button id="scan-buy">📷 Сканувати куплене</button>
     <button class="ghost" id="auto-list">✨ Список на тиждень</button>
     <button class="ghost" id="trip-btn">🛍 Їду в магазин</button>
+    <button class="ghost" id="talk-list">🗣 Скажи, що купити</button>
   </div>
   <div class="banner" id="empty-hint" hidden style="border-left-color:var(--accent)">Тут поки порожньо. Якщо дані є в іншому браузері (наприклад, у Телеграмі), підключи цей пристрій: вкладка «Вдома» → «Підключити інший пристрій».</div>
   <div id="totals"></div>
@@ -128,7 +135,8 @@
 </section>
 
 <section id="tab-audit" hidden>
-  <header><h1>Ревізія</h1><div class="sub">Відскануй, що лишилось. Решту запропоную купити знову.</div></header>
+  <header><h1>Ревізія</h1><div class="sub">Розкажи, що є в холодильнику, або відскануй, що лишилось.</div></header>
+  <div class="actions"><button id="talk-audit">🗣 Розповісти, що є вдома</button></div>
   <div id="audit-body"></div>
 </section>
 
@@ -184,6 +192,12 @@
   <div class="chips" id="t-stores"></div>
   <div class="totals" id="t-total"></div>
   <ul id="t-items"></ul>
+</div></div>
+<div id="csheet" class="sheetlike"><div class="panel">
+  <div class="top"><b style="flex:1" id="c-title">Скажи, що купити</b><button class="ghost" id="c-cancel">Закрити</button><button id="c-go">Розібрати</button></div>
+  <div class="sub" style="padding:0 16px 8px" id="c-hint"></div>
+  <div style="padding:0 16px"><textarea id="c-text" rows="5" style="width:100%;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text)"></textarea></div>
+  <div id="c-result"></div>
 </div></div>
 <div id="toast"></div>
 
@@ -269,6 +283,7 @@ function renderList() {
     const li = document.createElement('li'); if (item.done) li.className = 'done';
     const c = document.createElement('div'); c.className = 'check'; c.textContent = item.done ? '✓' : '';
     const n = document.createElement('div'); n.className = 'name'; n.textContent = item.name;
+    if (item.qty) { const q = document.createElement('span'); q.className = 'qty'; q.textContent = ' · ' + item.qty; n.append(q); }
     const pr = priceLine(item); if (pr) n.append(pr);
     const pb = document.createElement('button'); pb.className = 'pbtn'; pb.textContent = '₴';
     const d = document.createElement('button'); d.className = 'del'; d.textContent = '×';
@@ -1537,6 +1552,110 @@ function renderTrips(box) {
   }
   box.append(ul);
 }
+
+// ---------- Вільна мова: «сметани пів пачки є, сирочків 3, треба ще 2» → список ----------
+let talkMode = 'list', talkResult = null;
+const TALK_HINTS = {
+  list: 'Напиши або надиктуй (кнопка 🎤 на клавіатурі) як завгодно: «купи молока два пакети, хліб, щось до чаю і курку на суп». Я розберу на товари й кількість.',
+  audit: 'Відкрий холодильник і розповідай: «сметани пів пачки, вистачить; майонезу майже нема; сирочків 3, треба ще 2; яєць нема». Що закінчується — додам у список, чого вистачає — приберу.',
+};
+function openTalk(mode) {
+  talkMode = mode; talkResult = null;
+  $('c-title').textContent = mode === 'audit' ? 'Що є вдома' : 'Скажи, що купити';
+  $('c-hint').textContent = TALK_HINTS[mode];
+  $('c-result').innerHTML = ''; $('c-go').textContent = 'Розібрати';
+  $('csheet').classList.add('open');
+  setTimeout(() => $('c-text').focus(), 50);
+}
+async function askAI(text, mode) {
+  const r = await fetch(`${ZAKAZ_PROXY}/ai`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, mode, list: state.list.filter(i => !i.done).map(i => i.name) }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+function renderTalk() {
+  const box = $('c-result'); box.innerHTML = '';
+  const r = talkResult;
+  const sec = (title) => { const h = document.createElement('h2'); h.textContent = title; box.append(h); const ul = document.createElement('ul'); box.append(ul); return ul; };
+  if (r.add.length) {
+    const ul = sec('Додати в список');
+    r.add.forEach(a => {
+      a.on = a.on !== false;
+      const li = document.createElement('li');
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = a.on; cb.addEventListener('change', () => { a.on = cb.checked; });
+      const n = document.createElement('input'); n.type = 'text'; n.value = a.name; n.style.flex = '1'; n.addEventListener('change', () => { a.name = n.value.trim(); });
+      const q = document.createElement('input'); q.type = 'text'; q.value = a.qty || ''; q.placeholder = 'к-сть'; q.style.width = '80px'; q.addEventListener('change', () => { a.qty = q.value.trim(); });
+      li.append(cb, n, q); ul.append(li);
+    });
+  }
+  if (r.remove.length) {
+    const ul = sec('Прибрати зі списку (вистачає)');
+    r.remove.forEach((name, i) => {
+      const li = document.createElement('li');
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.addEventListener('change', () => { r.removeOn[i] = cb.checked; });
+      const n = document.createElement('div'); n.className = 'name'; n.textContent = name;
+      li.append(cb, n); ul.append(li);
+    });
+  }
+  if (r.enough.length) {
+    const ul = sec('Вистачає');
+    r.enough.forEach(e => {
+      const li = document.createElement('li');
+      const n = document.createElement('div'); n.className = 'name'; n.textContent = e.name;
+      if (e.note) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = e.note; n.append(m); }
+      li.append(n); ul.append(li);
+    });
+  }
+  if (!r.add.length && !r.remove.length && !r.enough.length) box.innerHTML = '<div class="empty">Не зрозумів жодного продукту. Спробуй сказати інакше.</div>';
+  $('c-go').textContent = (r.add.length || r.remove.length) ? 'Додати в список' : 'Розібрати';
+}
+function applyTalk() {
+  const r = talkResult; let added = 0, removed = 0;
+  for (const a of r.add) {
+    if (!a.on || !a.name) continue;
+    const name = toUkr(a.name.charAt(0).toUpperCase() + a.name.slice(1));
+    const ex = state.list.find(i => norm(i.name) === norm(name) || (!i.done && sameProduct(i.name, name)));
+    if (ex) { ex.done = false; if (a.qty) ex.qty = a.qty; continue; }
+    const item = { id: uid(), name, done: false };
+    if (a.qty) item.qty = a.qty;
+    const fav = state.favorites[norm(name)];
+    if (fav && Object.keys(fav).length) { item.prices = JSON.parse(JSON.stringify(fav)); refreshItemPrices(item); }
+    state.list.push(item); added++;
+  }
+  r.remove.forEach((name, i) => {
+    if (r.removeOn[i] === false) return;
+    const before = state.list.length;
+    state.list = state.list.filter(it => it.done || norm(it.name) !== norm(name));
+    removed += before - state.list.length;
+  });
+  save(); render();
+  $('csheet').classList.remove('open'); $('c-text').value = '';
+  toast(`Додано: ${added}` + (removed ? `, прибрано: ${removed}` : ''));
+}
+$('talk-list').addEventListener('click', () => openTalk('list'));
+$('talk-audit').addEventListener('click', () => openTalk('audit'));
+$('c-cancel').addEventListener('click', () => { $('csheet').classList.remove('open'); $('c-text').blur(); });
+$('c-text').addEventListener('input', () => { if (talkResult) { talkResult = null; $('c-result').innerHTML = ''; $('c-go').textContent = 'Розібрати'; } });
+$('c-go').addEventListener('click', async () => {
+  if (talkResult && (talkResult.add.length || talkResult.remove.length)) { applyTalk(); return; }
+  const text = $('c-text').value.trim();
+  if (!text) { toast('Напиши або надиктуй, що є чи що купити'); return; }
+  $('c-text').blur();
+  $('c-result').innerHTML = '<div class="empty">Розбираю…</div>'; $('c-go').disabled = true;
+  try {
+    const r = await askAI(text, talkMode);
+    talkResult = { add: r.add || [], enough: r.enough || [], remove: (r.remove || []).filter(n => state.list.some(i => !i.done && norm(i.name) === norm(n))), removeOn: [] };
+    renderTalk();
+  } catch (e) {
+    if (talkMode === 'list') {
+      // Запасний варіант без розумного розбору: ділимо за комами
+      $('c-result').innerHTML = ''; const n = addItems(text);
+      $('csheet').classList.remove('open'); $('c-text').value = '';
+      toast(`Розумний розбір зараз недоступний, додав як є: ${n}`);
+    } else $('c-result').innerHTML = '<div class="empty">Розумний розбір зараз недоступний (' + e.message.replace(/[<>&]/g, '') + '). Спробуй пізніше.</div>';
+  } finally { $('c-go').disabled = false; }
+});
 
 function render() { $('empty-hint').hidden = hasData(state); renderList(); renderPantry(); renderAudit(); renderArchive(); renderStats(); renderSync(); }
 render();
