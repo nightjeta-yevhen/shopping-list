@@ -715,13 +715,17 @@ function parseReceipt(text) {
     let name = raw.slice(0, m.index).trim();
     const price = parseFloat(m[1].replace(',', '.'));
     // рядок кількості "2 X 20.00" або "0.546 x 89.90" — назва була на попередньому рядку
+    const qm = name.match(/(?:^|\s)(\d+(?:[.,]\d+)?)\s*[xх*]\s*\d+[.,]\d{2}/i);
+    const qn = qm ? parseFloat(qm[1].replace(',', '.')) : null;
     if (/^\d+([.,]\d+)?\s*[xх*]\s*\d/i.test(name) || name.length < 3) name = pending;
     if (!name || SKIP.test(name) || price <= 0) { pending = ''; continue; }
     name = name.replace(/^\d{4,}\s*/, '').replace(/\s*\d+([.,]\d+)?\s*[xх*]\s*\d+[.,]\d{2}\s*$/i, '').trim();
     name = prettify(name);
     const letters = name.replace(/[^A-Za-zА-Яа-яІіЇїЄєҐґ]/g, ''), upper = letters.replace(/[^A-ZА-ЯІЇЄҐ]/g, '');
     if (letters && upper.length / letters.length > 0.7) name = name.toLowerCase(); // ЧЕКИ КАПСОМ → звичайний текст
-    items.push({ name: name.charAt(0).toUpperCase() + name.slice(1), price, code });
+    const it = { name: name.charAt(0).toUpperCase() + name.slice(1), price, code };
+    if (qn) { it.qn = qn; it.unit = Number.isInteger(qn) ? 'шт' : 'кг'; }
+    items.push(it);
     pending = ''; code = null;
   }
   return items;
@@ -856,7 +860,10 @@ function parseAppShot(nameL, priceL) {
     const price = parseFloat(nums[nums.length - 1].t.match(/\d{1,5}[.,]\d{2}$/)[0].replace(',', '.'));
     let name = names.join(' ').replace(/[|©@®]/g, '').replace(/\s+/g, ' ').trim();
     const weight = q.t.match(/\d+[.,]\d+\s*кг/i);
-    items.push({ name: name.charAt(0).toUpperCase() + name.slice(1), price, qty: weight ? weight[0] : null });
+    const pcs = q.t.match(/^(\d{1,2})\s*\S*$/); // «2 шт» (OCR інколи читає «шт» як «wt»)
+    const it = { name: name.charAt(0).toUpperCase() + name.slice(1), price, qty: weight ? weight[0] : null };
+    if (weight) { it.qn = parseFloat(weight[0].replace(',', '.')); it.unit = 'кг'; } else if (pcs) { it.qn = +pcs[1] || 1; it.unit = 'шт'; }
+    items.push(it);
   });
   return items;
 }
@@ -1019,6 +1026,7 @@ $('r-save').addEventListener('click', () => {
   let ticked = 0;
   for (const it of items) {
     const h = { id: uid(), name: it.name, at: day, store, price: Math.round(it.price * k * 100) / 100, shelf: it.price, code: it.code || null, receipt: rec.id };
+    if (it.qn) { h.qn = it.qn; h.unit = it.unit; }
     state.history.push(h);
     // Відмічаємо куплене в списку: за штрихкодом або коли назва зі списку є початком назви з чека
     const li = state.list.find(x => !x.done && ((it.code && x.code === it.code) || norm(it.name).startsWith(norm(x.name))));
@@ -1092,6 +1100,37 @@ const DEFAULT_PREFS = [
   { who: 'Дитина', note: 'вдома на вихідних і легкі вечері', items: ['Молоко', 'Манка або рисова крупа для каші', 'Буряк, капуста, морква для борщу', 'Макарони', 'Картопля фрі (заморожена)', 'Йогурт дитячий', 'Сирочки', 'Банани'] },
 ];
 if (!state.prefs) state.prefs = DEFAULT_PREFS;
+// Що має бути вдома завжди (мінімальний запас). Яйця: 2–3 десятки
+if (!state.stock) state.stock = { 'яйця': { name: 'Яйця', min: 20, unit: 'шт' } };
+
+// Скільки одиниць у покупці: з чека («2 X 45.99», «0.306 кг»), інакше 1 шт
+function unitsOf(h) {
+  if (h.qn) return { n: h.qn, u: h.unit || 'шт' };
+  const rec = h.receipt && state.receipts.find(r => r.id === h.receipt);
+  const it = rec && rec.items.find(i => i.name === h.name);
+  if (it && it.qn) return { n: it.qn, u: it.unit || 'шт' };
+  const w = it && it.qty && String(it.qty).match(/(\d+[.,]\d+)\s*кг/i);
+  if (w) return { n: parseFloat(w[1].replace(',', '.')), u: 'кг' };
+  return { n: 1, u: 'шт' };
+}
+// Скільки зазвичай іде за тиждень: останні 4 тижні важать більше, ніж 5–8-й
+function weeklyQty(rows) {
+  const now = Date.now(), wk = 7 * 864e5;
+  const recent = rows.filter(h => now - h.at <= 8 * wk);
+  if (!recent.length) return null;
+  const u = {}; for (const h of recent) { const x = unitsOf(h); u[x.u] = (u[x.u] || 0) + 1; }
+  const unit = Object.entries(u).sort((a, b) => b[1] - a[1])[0][0];
+  // Період, який покривають ці покупки: від першої до останньої плюс ще один звичайний проміжок між покупками
+  const days = [...new Set(recent.map(h => Math.floor(h.at / 864e5)))].sort((a, b) => a - b);
+  const gap = days.length > 1 ? (days[days.length - 1] - days[0]) / (days.length - 1) / 7 : 1;
+  const span = Math.max(1, (days[days.length - 1] - days[0]) / 7 + gap);
+  const sum = (from) => recent.filter(h => now - h.at <= from * wk).reduce((a, h) => { const x = unitsOf(h); return a + (x.u === unit ? x.n : 0); }, 0);
+  const rate8 = sum(8) / Math.min(8, span), rate4 = sum(4) / Math.min(4, span);
+  let per = span > 4 ? 0.6 * rate4 + 0.4 * rate8 : rate8;
+  per = unit === 'кг' ? Math.max(0.5, Math.round(per * 2) / 2) : Math.max(1, Math.round(per));
+  return { n: per, unit, sure: new Set(recent.map(h => Math.floor(h.at / 864e5))).size >= 3 };
+}
+const fmtQty = q => q ? `${String(q.n).replace('.', ',')} ${q.unit}` : '';
 
 function weeklySuggestions() {
   const now = Date.now(), day = 864e5;
@@ -1099,8 +1138,8 @@ function weeklySuggestions() {
   for (const h of state.history) {
     if (NOT_FOOD.test(h.name)) continue;
     const k = productKey(h.name); if (k.length < 3) continue;
-    const g = groups[k] = groups[k] || { key: k, days: new Set(), last: 0, names: {} };
-    g.days.add(Math.floor(h.at / day)); g.last = Math.max(g.last, h.at); g.names[h.name] = (g.names[h.name] || 0) + 1;
+    const g = groups[k] = groups[k] || { key: k, days: new Set(), last: 0, names: {}, rows: [] };
+    g.days.add(Math.floor(h.at / day)); g.last = Math.max(g.last, h.at); g.names[h.name] = (g.names[h.name] || 0) + 1; g.rows.push(h);
   }
   const inList = new Set(state.list.filter(i => !i.done).map(i => productKey(i.name)));
   const out = [];
@@ -1114,31 +1153,73 @@ function weeklySuggestions() {
     const due = interval ? since >= interval * 0.8 : since >= 6;
     if (!due && days.length < 2) continue;
     const favName = Object.entries(g.names).sort((a, b) => b[1] - a[1])[0][0];
-    out.push({ name: productLabel(g.key), count: days.length, since: Math.round(since), interval: interval && Math.round(interval), due, example: favName });
+    out.push({ name: productLabel(g.key), count: days.length, since: Math.round(since), interval: interval && Math.round(interval), due, example: favName, qty: weeklyQty(g.rows) });
   }
   return out.sort((a, b) => (b.due - a.due) || (b.count - a.count));
 }
 
-function addAutoRow(ul, name, meta, checked) {
+function addAutoRow(ul, name, meta, checked, qty) {
   const li = document.createElement('li');
   const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = checked; cb.dataset.name = name;
   const n = document.createElement('div'); n.className = 'name'; n.textContent = name;
   if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; n.append(m); }
   n.addEventListener('click', () => { cb.checked = !cb.checked; });
-  li.append(cb, n); ul.append(li);
+  const q = document.createElement('input'); q.type = 'text'; q.className = 'aqty'; q.value = qty || ''; q.placeholder = 'к-сть';
+  q.style.cssText = 'width:72px;font-size:15px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);text-align:right';
+  li.append(cb, n, q); ul.append(li);
+}
+// Додати один товар із кількістю (з тижневого списку, голосом)
+function addOne(name, qty) {
+  name = toUkr(name.charAt(0).toUpperCase() + name.slice(1));
+  const ex = state.list.find(i => norm(i.name) === norm(name) || (!i.done && sameProduct(i.name, name)));
+  if (ex) { ex.done = false; if (qty) ex.qty = qty; return 0; }
+  const item = { id: uid(), name, done: false };
+  if (qty) item.qty = qty;
+  const fav = state.favorites[norm(name)];
+  if (fav && Object.keys(fav).length) { item.prices = JSON.parse(JSON.stringify(fav)); refreshItemPrices(item); }
+  state.list.push(item); return 1;
 }
 $('auto-list').addEventListener('click', () => {
   const body = $('a-body'); body.innerHTML = '';
   const sug = weeklySuggestions();
-  const h1 = document.createElement('h2'); h1.textContent = 'З ваших покупок'; body.append(h1);
+  const inList = new Set(state.list.filter(i => !i.done).map(i => productKey(i.name)));
+  // Завжди мати вдома: показуємо першими й відмічаємо
+  const stock = Object.entries(state.stock || {});
+  if (stock.length) {
+    const h0 = document.createElement('h2'); h0.textContent = 'Завжди мати вдома'; body.append(h0);
+    const ul0 = document.createElement('ul');
+    for (const [k, st] of stock) {
+      if (inList.has(productKey(st.name))) continue;
+      const s = sug.find(x => productKey(x.name) === productKey(st.name));
+      const q = s && s.qty && s.qty.unit === st.unit ? s.qty.n : null;
+      addAutoRow(ul0, st.name, `мінімум удома ${st.min} ${st.unit}` + (q ? ` · за тиждень іде ≈ ${q} ${st.unit}` : '') + ' · скажи в «Ревізії», скільки лишилось, і я порахую точніше', true, `${q || st.min} ${st.unit}`);
+    }
+    body.append(ul0);
+  }
+  const addStock = document.createElement('div'); addStock.className = 'actions';
+  const sb = document.createElement('button'); sb.className = 'ghost'; sb.textContent = '📌 Завжди мати вдома…';
+  sb.addEventListener('click', () => {
+    const list = Object.values(state.stock || {}).map(x => `${x.name} ${x.min} ${x.unit}`).join(', ');
+    const v = prompt('Що завжди має бути вдома і мінімум скільки? Через кому, напр.: «Яйця 20 шт, Молоко 2 шт, Картопля 2 кг». Порожньо — нічого.', list);
+    if (v == null) return;
+    const st = {};
+    for (const part of v.split(',')) {
+      const m = part.trim().match(/^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(шт|кг|л|уп|пач\S*)?$/i);
+      if (m) { const name = toUkr(m[1].charAt(0).toUpperCase() + m[1].slice(1)); st[productKey(name)] = { name, min: parseFloat(m[2].replace(',', '.')), unit: m[3] || 'шт' }; }
+    }
+    state.stock = st; save(); $('auto-list').click();
+  });
+  addStock.append(sb); body.append(addStock);
+  const h1 = document.createElement('h2'); h1.textContent = 'З ваших покупок (кількість на тиждень)'; body.append(h1);
   const ul1 = document.createElement('ul');
   if (!sug.length) ul1.innerHTML = '<div class="empty">Поки мало даних. Додайте кілька чеків, і тут з\'являться регулярні покупки.</div>';
   for (const s of sug) {
-    const meta = (s.interval ? `приблизно кожні ${s.interval} дн., ` : '') + `востаннє ${s.since} дн. тому · ${s.example}`;
-    addAutoRow(ul1, s.name, meta, s.due);
+    if (stock.some(([, st]) => productKey(st.name) === productKey(s.name))) continue;
+    const meta = (s.qty ? `зазвичай ${fmtQty(s.qty)} на тиждень${s.qty.sure ? '' : ' (мало даних)'} · ` : '') + (s.interval ? `кожні ~${s.interval} дн., ` : '') + `востаннє ${s.since} дн. тому · ${s.example}`;
+    addAutoRow(ul1, s.name, meta, s.due, s.qty ? fmtQty(s.qty) : '');
   }
   body.append(ul1);
-  const have = new Set([...state.list.filter(i => !i.done).map(i => productKey(i.name)), ...sug.map(s => productKey(s.name))]);
+  const have = new Set([...inList, ...sug.map(s => productKey(s.name)), ...stock.map(([, st]) => productKey(st.name))]);
   for (const p of state.prefs) {
     const h = document.createElement('h2'); h.textContent = `${p.who} · ${p.note}`; body.append(h);
     const ul = document.createElement('ul');
@@ -1149,11 +1230,12 @@ $('auto-list').addEventListener('click', () => {
 });
 $('a-cancel').addEventListener('click', () => $('asheet').classList.remove('open'));
 $('a-add').addEventListener('click', () => {
-  const names = [...$('a-body').querySelectorAll('input[type=checkbox]:checked')].map(c => c.dataset.name);
+  const rows = [...$('a-body').querySelectorAll('input[type=checkbox]:checked')].map(c => ({ name: c.dataset.name, qty: (c.parentNode.querySelector('.aqty') || {}).value || '' }));
   $('asheet').classList.remove('open');
-  if (!names.length) return;
+  if (!rows.length) return;
   let n = 0;
-  for (const name of names) n += addItems(name, true);
+  for (const r of rows) n += addOne(r.name, r.qty.trim());
+  save(); render();
   toast(`Додано в список: ${n}`); switchTab('list');
 });
 
@@ -1319,7 +1401,7 @@ function pushRemote() {
 function applyRemote(d) {
   const r = JSON.parse(d.data || '{}');
   applyingRemote = true;
-  for (const k of DATA_FIELDS) state[k] = r[k] !== undefined ? r[k] : (k === 'list' || k === 'history' || k === 'receipts' || k === 'trips' ? [] : k === 'audit' || k === 'prefs' ? state[k] : {});
+  for (const k of DATA_FIELDS) state[k] = r[k] !== undefined ? r[k] : (k === 'list' || k === 'history' || k === 'receipts' || k === 'trips' ? [] : k === 'audit' || k === 'prefs' || k === 'stock' ? state[k] : {});
   save(); applyingRemote = false;
   if (!$('scanner').classList.contains('open') && !$('rsheet').classList.contains('open')) render();
 }
@@ -1350,6 +1432,7 @@ async function startSync() {
       state.trips = mergeArr(r.trips, state.trips);
       state.pantry = mergeObj(r.pantry, state.pantry);
       state.favorites = mergeObj(r.favorites, state.favorites);
+      if (r.stock) state.stock = Object.assign({}, state.stock, r.stock);
       if (r.prefs) state.prefs = r.prefs;
       if (r.audit && !state.audit) state.audit = r.audit;
     }
@@ -1375,7 +1458,7 @@ async function startSync() {
 }
 
 // ---------- Перенесення даних між браузерами (Телеграм, Safari, іконка на екрані) ----------
-const DATA_FIELDS = ['list', 'pantry', 'audit', 'favorites', 'history', 'receipts', 'prefs', 'trips'];
+const DATA_FIELDS = ['list', 'pantry', 'audit', 'favorites', 'history', 'receipts', 'prefs', 'trips', 'stock'];
 function exportText() {
   const d = { app: 'shopping-list', v: 1, at: Date.now() };
   for (const k of DATA_FIELDS) if (state[k] !== undefined) d[k] = state[k];
@@ -1609,7 +1692,8 @@ async function onRecStop() {
 $('c-rec').addEventListener('click', () => { if (rec && rec.state === 'recording') rec.stop(); else startRec(); });
 async function askAI(text, mode) {
   const r = await fetch(`${ZAKAZ_PROXY}/ai`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, mode, list: state.list.filter(i => !i.done).map(i => i.name), known: knownProducts() }) });
+    body: JSON.stringify({ text, mode, list: state.list.filter(i => !i.done).map(i => i.name), known: knownProducts(),
+      stock: Object.values(state.stock || {}).map(s => `${s.name} — мінімум ${s.min} ${s.unit}`), usual: weeklySuggestions().filter(s => s.qty).slice(0, 30).map(s => `${s.name} — ${fmtQty(s.qty)} на тиждень`) }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
@@ -1660,14 +1744,7 @@ function applyTalk() {
   const r = talkResult; let added = 0, removed = 0;
   for (const a of r.add) {
     if (!a.on || !a.name) continue;
-    const name = toUkr(a.name.charAt(0).toUpperCase() + a.name.slice(1));
-    const ex = state.list.find(i => norm(i.name) === norm(name) || (!i.done && sameProduct(i.name, name)));
-    if (ex) { ex.done = false; if (a.qty) ex.qty = a.qty; continue; }
-    const item = { id: uid(), name, done: false };
-    if (a.qty) item.qty = a.qty;
-    const fav = state.favorites[norm(name)];
-    if (fav && Object.keys(fav).length) { item.prices = JSON.parse(JSON.stringify(fav)); refreshItemPrices(item); }
-    state.list.push(item); added++;
+    added += addOne(a.name, a.qty);
   }
   r.remove.forEach((name, i) => {
     if (r.removeOn[i] === false) return;
