@@ -100,7 +100,7 @@
     <button id="scan-buy">📷 Сканувати куплене</button>
     <button class="ghost" id="auto-list">✨ Список на тиждень</button>
   </div>
-  <div class="banner" id="empty-hint" hidden style="border-left-color:var(--accent)">Тут поки порожньо. Якщо дані є в іншому браузері (наприклад, у Телеграмі), перенеси їх: вкладка «Вдома» → «Перенести дані».</div>
+  <div class="banner" id="empty-hint" hidden style="border-left-color:var(--accent)">Тут поки порожньо. Якщо дані є в іншому браузері (наприклад, у Телеграмі), підключи цей пристрій: вкладка «Вдома» → «Підключити інший пристрій».</div>
   <div id="totals"></div>
   <ul id="list"></ul>
   <div class="actions"><button class="ghost" id="refresh-prices">₴ Оновити ціни</button><button class="ghost" id="clear-done">Прибрати куплене</button></div>
@@ -110,7 +110,7 @@
   <header><h1>Вдома</h1><div class="sub">Товари, які ти відсканував після покупки</div></header>
   <ul id="pantry"></ul>
   <div class="banner" id="sync"></div>
-  <div class="banner" id="transfer" style="border-left-color:var(--accent)">
+  <div class="banner" id="transfer" style="border-left-color:var(--accent)" hidden>
     <div>📦 <b>Перенести дані</b> в інший браузер чи на іконку на екрані «Додому»: там, де дані є, натисни «Скопіювати», а там, куди переносиш, — «Вставити».</div>
     <div class="actions" style="padding:8px 0 0"><button id="export-btn">📤 Скопіювати дані</button><button class="ghost" id="import-btn">📥 Вставити дані</button></div>
     <textarea id="transfer-text" hidden style="width:100%;height:120px;margin-top:8px;font-size:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:8px"></textarea>
@@ -1170,12 +1170,13 @@ const SYNC_ENABLED = true;
 const FAMILY_KEY = 'shopping-app-family';
 const SYNCED_KEY = 'shopping-app-synced'; // з якою сім'єю цей пристрій уже об'єднав свої дані
 const DEVICE_KEY = 'shopping-app-device';
+const JOINED_KEY = 'shopping-app-joined'; // пристрій уже поділився посиланням або підключився за ним
 const deviceId = localStorage.getItem(DEVICE_KEY) || (() => { const d = uid() + uid(); localStorage.setItem(DEVICE_KEY, d); return d; })();
 const codeFrom = s => { const m = String(s || '').match(/family=([a-z0-9]{16,})/i) || String(s || '').trim().match(/^([a-z0-9]{16,})$/i); return m ? m[1].toLowerCase() : null; };
 
 function familyCode() {
   const fromUrl = codeFrom(location.search);
-  if (fromUrl) { localStorage.setItem(FAMILY_KEY, fromUrl); history.replaceState(null, '', location.pathname); }
+  if (fromUrl) { localStorage.setItem(FAMILY_KEY, fromUrl); localStorage.setItem(JOINED_KEY, '1'); history.replaceState(null, '', location.pathname); }
   let code = localStorage.getItem(FAMILY_KEY);
   if (!code) {
     const a = new Uint8Array(12); crypto.getRandomValues(a);
@@ -1185,7 +1186,7 @@ function familyCode() {
   return code;
 }
 const familyLink = () => `${location.origin}${location.pathname}?family=${familyCode()}`;
-let syncStatus = 'Підключаюсь…';
+let syncStatus = 'Підключаюсь…', syncDetOpen = null, syncInput = '';
 
 function renderSync() {
   const box = $('sync'); box.innerHTML = '';
@@ -1193,28 +1194,36 @@ function renderSync() {
   const t = document.createElement('div');
   t.innerHTML = '🔄 <b>Синхронізація</b>: ';
   t.append(document.createTextNode(syncStatus));
+  // Посилання й поле потрібні лише для підключення нового пристрою, тож ховаємо їх під спойлер
+  const det = document.createElement('details');
+  det.open = syncDetOpen !== null ? syncDetOpen : (!localStorage.getItem(JOINED_KEY) && !hasData(state));
+  det.addEventListener('toggle', () => { syncDetOpen = det.open; });
+  const sum = document.createElement('summary'); sum.textContent = '➕ Підключити інший пристрій'; sum.style.marginTop = '8px'; sum.style.color = 'var(--accent)';
   const t2 = document.createElement('div'); t2.className = 'sub'; t2.style.marginTop = '6px';
   t2.textContent = 'Щоб інший телефон, комп\'ютер чи іконка на екрані бачили той самий список, скопіюй посилання і відкрий його там (або встав у поле нижче).';
   const row = document.createElement('div'); row.className = 'actions'; row.style.padding = '8px 0 0';
   const b = document.createElement('button'); b.textContent = '🔗 Скопіювати посилання';
   b.addEventListener('click', async () => {
+    localStorage.setItem(JOINED_KEY, '1');
     try { await navigator.clipboard.writeText(familyLink()); toast('Посилання скопійовано ✓'); }
     catch (e) { if (navigator.share) { try { await navigator.share({ title: 'Покупки', url: familyLink() }); } catch (e2) {} } else prompt('Скопіюй посилання:', familyLink()); }
   });
   row.append(b);
   const row2 = document.createElement('div'); row2.className = 'add'; row2.style.padding = '8px 0 0';
-  const inp = document.createElement('input'); inp.placeholder = 'Встав сюди посилання з іншого пристрою'; inp.autocomplete = 'off';
+  const inp = document.createElement('input'); inp.placeholder = 'Встав сюди посилання з іншого пристрою'; inp.autocomplete = 'off'; inp.value = syncInput;
+  inp.addEventListener('input', () => { syncInput = inp.value; });
   const j = document.createElement('button'); j.textContent = 'Підключити';
   j.addEventListener('click', () => {
     const code = codeFrom(inp.value);
     if (!code) { toast('Це не схоже на посилання з застосунку'); return; }
     if (code === familyCode()) { toast('Цей пристрій уже підключено до цього списку'); return; }
-    localStorage.setItem(FAMILY_KEY, code);
+    localStorage.setItem(FAMILY_KEY, code); localStorage.setItem(JOINED_KEY, '1');
     toast('Підключаю… твої дані з цього пристрою додадуться до спільних');
     setTimeout(() => location.reload(), 800);
   });
   row2.append(inp, j);
-  box.append(t, t2, row, row2);
+  det.append(sum, t2, row, row2);
+  box.append(t, det);
 }
 
 let syncTimer = null, lastRev = 0, myRev = -1;
