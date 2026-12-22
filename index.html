@@ -196,7 +196,8 @@
 <div id="csheet" class="sheetlike"><div class="panel">
   <div class="top"><b style="flex:1" id="c-title">Скажи, що купити</b><button class="ghost" id="c-cancel">Закрити</button><button id="c-go">Розібрати</button></div>
   <div class="sub" style="padding:0 16px 8px" id="c-hint"></div>
-  <div style="padding:0 16px"><textarea id="c-text" rows="5" style="width:100%;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text)"></textarea></div>
+  <div style="padding:0 16px 8px"><button id="c-rec" style="width:100%;font-size:19px;padding:16px">🎙 Натисни й говори</button></div>
+  <div style="padding:0 16px"><textarea id="c-text" rows="4" style="width:100%;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text)"></textarea></div>
   <div id="c-result"></div>
 </div></div>
 <div id="toast"></div>
@@ -1556,8 +1557,8 @@ function renderTrips(box) {
 // ---------- Вільна мова: «сметани пів пачки є, сирочків 3, треба ще 2» → список ----------
 let talkMode = 'list', talkResult = null;
 const TALK_HINTS = {
-  list: 'Напиши або надиктуй (кнопка 🎤 на клавіатурі) як завгодно: «купи молока два пакети, хліб, щось до чаю і курку на суп». Я розберу на товари й кількість.',
-  audit: 'Відкрий холодильник і розповідай: «сметани пів пачки, вистачить; майонезу майже нема; сирочків 3, треба ще 2; яєць нема». Що закінчується — додам у список, чого вистачає — приберу.',
+  list: 'Натисни велику кнопку і говори як завгодно: «купи молока два пакети, хліб, дитячий йогурт у стаканчику і курку на суп». Натисни ще раз, коли закінчиш. Можна й написати текстом нижче.',
+  audit: 'Відкрий холодильник, натисни кнопку і розповідай: «сметани пів пачки, вистачить; майонезу майже нема; сирочків 3, треба ще 2; яєць нема». Що закінчується — додам у список, чого вистачає — приберу.',
 };
 function openTalk(mode) {
   talkMode = mode; talkResult = null;
@@ -1565,11 +1566,50 @@ function openTalk(mode) {
   $('c-hint').textContent = TALK_HINTS[mode];
   $('c-result').innerHTML = ''; $('c-go').textContent = 'Розібрати';
   $('csheet').classList.add('open');
-  setTimeout(() => $('c-text').focus(), 50);
 }
+// Звичні продукти сім'ї (з архіву і вподобань) — підказка для розпізнавання голосу і розбору
+function knownProducts() {
+  const freq = {};
+  for (const h of state.history) { const k = productLabel(productKey(h.name)); freq[k] = (freq[k] || 0) + 1; }
+  const top = Object.entries(freq).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 40);
+  const prefs = (state.prefs || []).flatMap(p => p.items || []);
+  return [...new Set([...prefs, ...top])].slice(0, 60);
+}
+// Запис голосу в застосунку і розпізнавання на сервері (Whisper) — краще за диктовку клавіатури для суміші укр/рос
+let rec = null, recChunks = [], recStream = null;
+async function startRec() {
+  try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { toast('Немає доступу до мікрофона. Дозволь його в налаштуваннях або скористайся 🎤 на клавіатурі.'); return; }
+  const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t));
+  rec = new MediaRecorder(recStream, type ? { mimeType: type } : undefined);
+  recChunks = [];
+  rec.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
+  rec.onstop = onRecStop;
+  rec.start();
+  $('c-rec').textContent = '⏹ Готово, розпізнати'; $('c-rec').style.background = 'var(--warn)';
+  setTimeout(() => { if (rec && rec.state === 'recording') rec.stop(); }, 90e3); // не довше півтори хвилини
+}
+async function onRecStop() {
+  recStream.getTracks().forEach(t => t.stop());
+  $('c-rec').textContent = '🎙 Натисни й говори'; $('c-rec').style.background = '';
+  const blob = new Blob(recChunks, { type: rec.mimeType || 'audio/mp4' }); rec = null;
+  if (blob.size < 2000) { toast('Запис надто короткий'); return; }
+  $('c-result').innerHTML = '<div class="empty">Розпізнаю голос…</div>'; $('c-rec').disabled = true;
+  try {
+    const b64 = await new Promise((ok, fail) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.onerror = fail; fr.readAsDataURL(blob); });
+    const r = await fetch(`${ZAKAZ_PROXY}/stt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio: b64, known: knownProducts() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+    if (!j.text) { $('c-result').innerHTML = '<div class="empty">Нічого не почув. Спробуй ще раз ближче до телефону.</div>'; return; }
+    const ta = $('c-text'); ta.value = (ta.value.trim() ? ta.value.trim() + '. ' : '') + j.text;
+    talkResult = null; $('c-go').click(); // одразу розбираємо
+  } catch (e) { $('c-result').innerHTML = ''; toast('Не вдалося розпізнати голос: ' + e.message); }
+  finally { $('c-rec').disabled = false; }
+}
+$('c-rec').addEventListener('click', () => { if (rec && rec.state === 'recording') rec.stop(); else startRec(); });
 async function askAI(text, mode) {
   const r = await fetch(`${ZAKAZ_PROXY}/ai`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, mode, list: state.list.filter(i => !i.done).map(i => i.name) }) });
+    body: JSON.stringify({ text, mode, list: state.list.filter(i => !i.done).map(i => i.name), known: knownProducts() }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
@@ -1586,6 +1626,12 @@ function renderTalk() {
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = a.on; cb.addEventListener('change', () => { a.on = cb.checked; });
       const n = document.createElement('input'); n.type = 'text'; n.value = a.name; n.style.flex = '1'; n.addEventListener('change', () => { a.name = n.value.trim(); });
       const q = document.createElement('input'); q.type = 'text'; q.value = a.qty || ''; q.placeholder = 'к-сть'; q.style.width = '80px'; q.addEventListener('change', () => { a.qty = q.value.trim(); });
+      if (a.guess) {
+        // Модель здогадалась, що мали на увазі: показуємо, що саме було почуто
+        const w = document.createElement('div'); w.className = 'src warn'; w.style.width = '100%';
+        w.textContent = '❓ можливо, почув: «' + (a.heard || '') + '»';
+        li.style.flexWrap = 'wrap'; li.append(cb, n, q, w); ul.append(li); return;
+      }
       li.append(cb, n, q); ul.append(li);
     });
   }
@@ -1635,7 +1681,7 @@ function applyTalk() {
 }
 $('talk-list').addEventListener('click', () => openTalk('list'));
 $('talk-audit').addEventListener('click', () => openTalk('audit'));
-$('c-cancel').addEventListener('click', () => { $('csheet').classList.remove('open'); $('c-text').blur(); });
+$('c-cancel').addEventListener('click', () => { if (rec && rec.state === 'recording') { rec.onstop = () => recStream.getTracks().forEach(t => t.stop()); rec.stop(); rec = null; $('c-rec').textContent = '🎙 Натисни й говори'; $('c-rec').style.background = ''; } $('csheet').classList.remove('open'); $('c-text').blur(); });
 $('c-text').addEventListener('input', () => { if (talkResult) { talkResult = null; $('c-result').innerHTML = ''; $('c-go').textContent = 'Розібрати'; } });
 $('c-go').addEventListener('click', async () => {
   if (talkResult && (talkResult.add.length || talkResult.remove.length)) { applyTalk(); return; }
