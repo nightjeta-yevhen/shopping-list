@@ -623,7 +623,8 @@ function weekStart(ts) {
 function renderArchive() {
   const box = $('archive-body'); box.innerHTML = '';
   renderTrips(box);
-  if (!state.history.length) { box.innerHTML = '<div class="empty">Тут з\'являтиметься все, що ви відмітили як куплене.</div>'; return; }
+  renderReceiptAdmin(box);
+  if (!state.history.length) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Тут з\'являтиметься все, що ви відмітили як куплене.'; box.append(e); return; }
 
   // Часто купуємо
   const freq = {};
@@ -662,6 +663,61 @@ function renderArchive() {
     }
     box.append(ul);
   }
+}
+// Завантажені чеки: видалити один, усі з магазину, або повернути щойно видалене
+const DELETED_KEY = KEY + '-deleted';
+function deleteReceipts(ids, what) {
+  const del = new Set(ids);
+  const recs = state.receipts.filter(r => del.has(r.id)), hist = state.history.filter(h => del.has(h.receipt));
+  if (!recs.length) return;
+  if (!confirm(`Видалити ${what}: чеків ${recs.length}, покупок з них в архіві ${hist.length}? Статистика перерахується. Повернути можна кнопкою «↩» тут же.`)) return;
+  const prev = JSON.parse(localStorage.getItem(DELETED_KEY) || '{"receipts":[],"history":[]}');
+  localStorage.setItem(DELETED_KEY, JSON.stringify({ receipts: prev.receipts.concat(recs), history: prev.history.concat(hist) }));
+  state.receipts = state.receipts.filter(r => !del.has(r.id));
+  state.history = state.history.filter(h => !del.has(h.receipt));
+  save(); render();
+  toast(`Видалено чеків: ${recs.length}`);
+}
+function renderReceiptAdmin(box) {
+  const recs = (state.receipts || []).slice().sort((a, b) => b.at - a.at);
+  const bin = JSON.parse(localStorage.getItem(DELETED_KEY) || 'null');
+  if (!recs.length && !(bin && bin.receipts.length)) return;
+  const det = document.createElement('details');
+  const sum = document.createElement('summary'); sum.textContent = `🧾 Завантажені чеки (${recs.length})`; sum.style.cssText = 'cursor:pointer;padding:10px 0;font-weight:600';
+  det.append(sum);
+  const acts = document.createElement('div'); acts.className = 'actions';
+  const byStore = {};
+  for (const r of recs) (byStore[r.store || ''] = byStore[r.store || ''] || []).push(r.id);
+  for (const [st, ids] of Object.entries(byStore)) {
+    if (!st) continue;
+    const b = document.createElement('button'); b.className = 'ghost';
+    const nm = STORES[st] ? STORES[st].name : st;
+    b.textContent = `🗑 Усі чеки ${nm} (${ids.length})`;
+    b.addEventListener('click', () => deleteReceipts(ids, `усі чеки ${nm}`));
+    acts.append(b);
+  }
+  if (bin && bin.receipts.length) {
+    const u = document.createElement('button'); u.className = 'ghost'; u.textContent = `↩ Повернути видалені (${bin.receipts.length})`;
+    u.addEventListener('click', () => {
+      const have = new Set(state.receipts.map(r => r.id)), hh = new Set(state.history.map(h => h.id));
+      state.receipts.push(...bin.receipts.filter(r => !have.has(r.id)));
+      state.history.push(...bin.history.filter(h => !hh.has(h.id)));
+      localStorage.removeItem(DELETED_KEY); save(); render(); toast('Повернув');
+    });
+    acts.append(u);
+  }
+  det.append(acts);
+  const ul = document.createElement('ul');
+  for (const r of recs) {
+    const li = document.createElement('li');
+    const n = document.createElement('div'); n.className = 'name';
+    n.textContent = `${new Date(r.at).toLocaleDateString('uk-UA')} · ${STORES[r.store] ? STORES[r.store].name : 'магазин не вказано'}`;
+    const m = document.createElement('div'); m.className = 'meta'; m.textContent = `${money(r.paid || r.total || 0)} · позицій: ${r.items.length}`; n.append(m);
+    const d = document.createElement('button'); d.className = 'pbtn'; d.textContent = '🗑';
+    d.addEventListener('click', () => deleteReceipts([r.id], `чек від ${new Date(r.at).toLocaleDateString('uk-UA')}`));
+    li.append(n, d); ul.append(li);
+  }
+  det.append(ul); box.append(det);
 }
 function addBackBtn(name) {
   const b = document.createElement('button'); b.className = 'pbtn'; b.textContent = '+';
