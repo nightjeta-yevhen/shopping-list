@@ -191,9 +191,10 @@ function toast(msg) {
 }
 
 // ---------- Список ----------
-function addItems(text) {
-  // "молоко, хліб і яйця" -> ["молоко","хліб","яйця"]
-  const parts = text.split(/,|;|\n|\s+(?:і|й|та|и|ещё|еще|ще)\s+/i).map(s => s.trim()).filter(Boolean);
+function addItems(text, single = false) {
+  // "молоко, хліб і яйця" -> ["молоко","хліб","яйця"]; кома між цифрами («2,5%») — це не роздільник.
+  // Готова назва (з архіву, списку на тиждень) додається одним пунктом.
+  const parts = (single ? [text] : text.replace(/(\d),(\d)/g, '$1\u0001$2').split(/,|;|\n|\s+(?:і|й|та|и|ещё|еще|ще)\s+/i)).map(s => s.replace(/\u0001/g, ',').trim()).filter(Boolean);
   let added = 0;
   for (const p of parts) {
     const name = p.charAt(0).toUpperCase() + p.slice(1);
@@ -590,7 +591,7 @@ function renderArchive() {
 }
 function addBackBtn(name) {
   const b = document.createElement('button'); b.className = 'pbtn'; b.textContent = '+';
-  b.addEventListener('click', () => { addItems(name); toast(`${name} — у списку`); });
+  b.addEventListener('click', () => { addItems(name, true); toast(`${name} — у списку`); });
   return b;
 }
 
@@ -1075,7 +1076,7 @@ $('a-add').addEventListener('click', () => {
   $('asheet').classList.remove('open');
   if (!names.length) return;
   let n = 0;
-  for (const name of names) n += addItems(name.replace(/,/g, ' /'));
+  for (const name of names) n += addItems(name, true);
   toast(`Додано в список: ${n}`); switchTab('list');
 });
 
