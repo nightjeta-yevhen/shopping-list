@@ -55,7 +55,7 @@
   .pbtn { background:none; color:var(--accent); padding:4px 6px; font-size:15px; font-weight:600; }
   .totals { margin:8px 16px; padding:10px 14px; background:var(--card); border-radius:14px; font-size:15px; display:flex; gap:12px; flex-wrap:wrap; }
   .totals b { color:var(--ok); }
-  #sheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:15; align-items:flex-end; }
+  #sheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:17; align-items:flex-end; }
   #sheet.open { display:flex; }
   #sheet .panel { background:var(--bg); width:100%; max-height:88vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
   #sheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
@@ -494,7 +494,7 @@ function openPrices(item) {
   $('sheet').classList.add('open');
   loadPrices(item.name);
 }
-$('sheet-close').addEventListener('click', () => { $('sheet').classList.remove('open'); sheetItem = null; render(); });
+$('sheet-close').addEventListener('click', () => { $('sheet').classList.remove('open'); sheetItem = null; render(); if ($('tsheet').classList.contains('open')) renderTrip(); });
 $('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('sheet-close').click(); });
 $('sheet-q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.target.blur(); loadPrices(e.target.value); } });
 
@@ -1464,31 +1464,30 @@ function renderTrip() {
     const fill = () => {
       if (r.price != null) { pr.textContent = money(r.price); m.textContent = r.src; m.classList.remove('warn'); }
       else if (r.other) { pr.textContent = '≈ ' + money(r.other.price); m.textContent = `немає ціни тут, у ${STORES[r.other.store].name} так`; m.classList.add('warn'); }
-      else { pr.textContent = '—'; m.textContent = 'немає ціни, натисни, щоб ввести'; m.classList.add('warn'); }
+      else { pr.textContent = '—'; m.textContent = 'немає ціни, натисни, щоб вибрати чи ввести'; m.classList.add('warn'); }
     };
     fill(); n.append(m); li.append(n, pr); ul.append(li);
-    li.addEventListener('click', () => {
-      const v = prompt(`Ціна «${r.name}» у ${STORES[store].name}, ₴`, r.price != null ? r.price : '');
-      if (v == null) return;
-      const num = parseFloat(String(v).replace(',', '.'));
-      if (isNaN(num)) return;
-      r.item.prices = r.item.prices || {};
-      r.item.prices[store] = { store, manual: true, price: num, title: 'Своя ціна', at: Date.now() };
-      const fav = state.favorites[norm(r.name)] = state.favorites[norm(r.name)] || {};
-      fav[store] = r.item.prices[store];
-      save(); renderTrip();
-    });
+    li.addEventListener('click', () => openPrices(r.item)); // вибрати точний товар або ввести свою ціну
     // Сільпо, Фора, Новус, Ашан: якщо ціни ще немає, беремо перший результат пошуку на сайті
     if (r.price == null && SEARCHERS[store]) {
       m.textContent = 'шукаю на сайті…';
       searches.push(SEARCHERS[store](r.name).then(list => {
         if (tripStore !== store || !list.length) return;
-        const best = list.find(x => x.inStock !== false) || list[0];
-        r.price = best.price; r.src = 'сайт: ' + best.title; r.other = null;
+        const best = typicalResult(r.name, list);
+        r.price = best.price; r.src = 'сайт, типова ціна: ' + best.title; r.other = null;
       }).catch(() => {}).finally(() => { fill(); renderTripTotal(); }));
     }
   }
   renderTripTotal();
+}
+// Перший результат пошуку буває не тим («Гречка варена» замість крупи), тож беремо середній за ціною
+// серед товарів, де слово з назви стоїть не після «з» («котлета з гречкою» не рахуємо)
+function typicalResult(name, list) {
+  const stem = norm(toUkr(name)).split(/\s+/)[0].slice(0, 4);
+  const ok = list.filter(x => x.inStock !== false && x.price > 0);
+  const good = ok.filter(x => { const t = norm(x.title); const i = t.search(new RegExp('(^|\\s)' + stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))); return i >= 0 && !/(^|\s)(з|зі|із|с|со)\s+$/.test(t.slice(0, i + 1)); });
+  const pool = (good.length ? good : ok.length ? ok : list).slice().sort((a, b) => a.price - b.price);
+  return pool[Math.floor((pool.length - 1) / 2)];
 }
 function renderTripTotal() {
   const known = tripRows.filter(r => r.price != null), approx = tripRows.filter(r => r.price == null && r.other), none = tripRows.filter(r => r.price == null && !r.other);
