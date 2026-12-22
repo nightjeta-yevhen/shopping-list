@@ -141,7 +141,7 @@
 </section>
 
 <section id="tab-archive" hidden>
-  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 36</span></div></header>
+  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 37</span></div></header>
   <div class="actions"><button id="receipt-btn">🧾 Фото / скріншоти чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
   <input type="file" id="receipt-file" accept="image/*" multiple hidden>
   <div id="stats"></div>
@@ -931,7 +931,7 @@ function cropRows(img, y0, y1, scale) {
 }
 // Скріншот із застосунку Новуса: є «… за шт/кг» (OCR інколи пише «3a wr») або номер чека «Чек 1029:17…»
 const isAppShot = t => /[з3z][аa]\s*(шт|кг|w|k)/i.test(t) || /(чек|yek)\s*\d{3,}:\d/i.test(t);
-const APP_VERSION = 36;
+const APP_VERSION = 37;
 let lastDiag = null;
 function loadImage(file) {
   return new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = fail; img.src = URL.createObjectURL(file); });
@@ -1272,12 +1272,12 @@ $('r-paid').addEventListener('input', () => updateReceiptTotal());
 $('r-diag').addEventListener('click', async () => {
   if (!lastDiag) return;
   lastDiag.result = { items: draft.items.map(i => i.name.slice(0, 30) + ' ' + i.price), total: draft.total, at: draft.at, sum: draft.items.reduce((a, i) => a + i.price, 0) };
-  const code = 'zzdiag' + uid() + uid();
+  const code = 'zzdiaglatest0001'; // один постійний «ящик»: розробник читає його без коду
   try {
     const r = await fetch(`https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/(default)/documents/families/${code}?key=${FIREBASE_CONFIG.apiKey}`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { data: { stringValue: JSON.stringify(lastDiag).slice(0, 900000) } } }) });
     if (!r.ok) throw new Error(r.status);
-    prompt('Надішли цей код розробнику:', code.slice(6));
+    alert('Надіслано ✓ Розробник побачить діагностику сам, нічого більше робити не треба.');
   } catch (e) { toast('Не вдалося надіслати діагностику: ' + e.message); }
 });
 // Суму ввели вручну (на скріншотах її може не бути): пробуємо прибрати повтори під неї
