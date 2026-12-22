@@ -73,7 +73,15 @@
   #asheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
   #asheet input[type=checkbox] { transform:scale(1.4); flex:none; }
   #rsheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
-  #rsheet.open, #psheet.open { display:flex; }
+  #rsheet.open, #psheet.open, #tsheet.open { display:flex; }
+  #tsheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
+  #tsheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
+  #tsheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; padding:4px 16px 8px; }
+  .chips button.on { background:var(--accent); color:#fff; }
+  .chips button { background:var(--card); color:var(--text); }
+  .src { font-size:12px; color:var(--muted); }
+  .warn { color:var(--warn); }
   #psheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
   #psheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
   #psheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
@@ -99,6 +107,7 @@
   <div class="actions">
     <button id="scan-buy">📷 Сканувати куплене</button>
     <button class="ghost" id="auto-list">✨ Список на тиждень</button>
+    <button class="ghost" id="trip-btn">🛍 Їду в магазин</button>
   </div>
   <div class="banner" id="empty-hint" hidden style="border-left-color:var(--accent)">Тут поки порожньо. Якщо дані є в іншому браузері (наприклад, у Телеграмі), підключи цей пристрій: вкладка «Вдома» → «Підключити інший пристрій».</div>
   <div id="totals"></div>
@@ -169,13 +178,20 @@
   <div class="sub" style="padding:0 16px">Відміть, що додати в список. Зверху — те, що ви купуєте регулярно і що, судячи з частоти покупок, уже закінчується.</div>
   <div id="a-body"></div>
 </div></div>
+<div id="tsheet" class="sheetlike"><div class="panel">
+  <div class="top"><b style="flex:1">Поїздка в магазин</b><button class="ghost" id="t-cancel">Закрити</button><button id="t-go">Їду</button></div>
+  <div class="sub" style="padding:0 16px">Обери магазин: покажу ціни на все зі списку і скільки вийде.</div>
+  <div class="chips" id="t-stores"></div>
+  <div class="totals" id="t-total"></div>
+  <ul id="t-items"></ul>
+</div></div>
 <div id="toast"></div>
 
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 // ---------- Сховище (локально на телефоні) ----------
 const KEY = 'shopping-app-v1';
-const state = Object.assign({ list: [], pantry: {}, audit: null, favorites: {}, history: [], receipts: [] }, JSON.parse(localStorage.getItem(KEY) || '{}'));
+const state = Object.assign({ list: [], pantry: {}, audit: null, favorites: {}, history: [], receipts: [], trips: [] }, JSON.parse(localStorage.getItem(KEY) || '{}'));
 let remoteDoc = null, applyingRemote = false;
 const save = () => {
   localStorage.setItem(KEY, JSON.stringify(state));
@@ -191,12 +207,45 @@ function toast(msg) {
 }
 
 // ---------- Список ----------
+// Російські назви продуктів → українські (мука → борошно, лук → цибуля)
+const RU_UA = {
+  'мука': 'борошно', 'муку': 'борошно', 'лук': 'цибуля', 'лука': 'цибуля', 'картошка': 'картопля', 'картошку': 'картопля', 'картофель': 'картопля',
+  'морковь': 'морква', 'морковка': 'морква', 'морковку': 'морква', 'свекла': 'буряк', 'свеклу': 'буряк', 'чеснок': 'часник', 'огурцы': 'огірки', 'огурец': 'огірок',
+  'помидоры': 'помідори', 'помидор': 'помідор', 'яйца': 'яйця', 'яйцо': 'яйце', 'хлеб': 'хліб', 'сыр': 'сир', 'творог': 'сир кисломолочний',
+  'масло': 'масло', 'сливочное': 'вершкове', 'подсолнечное': 'соняшникова олія', 'растительное': 'олія', 'сахар': 'цукор', 'соль': 'сіль', 'перец': 'перець',
+  'овсянка': 'вівсянка', 'овсянку': 'вівсянка', 'макароны': 'макарони', 'курица': 'курка', 'курицу': 'курка', 'куриное': 'куряче', 'куриная': 'куряча', 'куриные': 'курячі',
+  'грудка': 'грудка', 'говядина': 'яловичина', 'говядину': 'яловичина', 'колбаса': 'ковбаса', 'колбасу': 'ковбаса', 'сардельки': 'сардельки', 'рыба': 'риба', 'рыбу': 'риба',
+  'яблоки': 'яблука', 'яблоко': 'яблуко', 'груши': 'груші', 'бананы': 'банани', 'апельсины': 'апельсини', 'мандарины': 'мандарини', 'клубника': 'полуниця', 'клубнику': 'полуниця',
+  'кефир': 'кефір', 'ряженка': 'ряжанка', 'ряженку': 'ряжанка', 'сливки': 'вершки', 'кофе': 'кава', 'сок': 'сік', 'печенье': 'печиво', 'конфеты': 'цукерки',
+  'мёд': 'мед', 'орехи': 'горіхи', 'семечки': 'насіння', 'укроп': 'кріп', 'кукуруза': 'кукурудза', 'кукурузу': 'кукурудза', 'горошек': 'горошок', 'фасоль': 'квасоля',
+  'грибы': 'гриби', 'шампиньоны': 'печериці', 'горчица': 'гірчиця', 'горчицу': 'гірчиця', 'уксус': 'оцет', 'бумага': 'папір', 'бумагу': 'папір', 'туалетная': 'туалетний',
+  'мыло': 'мило', 'пакеты': 'пакети', 'мусорные': 'для сміття', 'подгузники': 'підгузки', 'салфетки': 'серветки', 'детский': 'дитячий', 'детское': 'дитяче', 'детская': 'дитяча',
+  'детские': 'дитячі', 'творожок': 'сирок', 'сырок': 'сирок', 'сырки': 'сирки', 'сырочки': 'сирочки', 'сырочек': 'сирочок', 'тыква': 'гарбуз', 'тыкву': 'гарбуз',
+  'пельмени': 'пельмені', 'тесто': 'тісто', 'дрожжи': 'дріжджі', 'мороженое': 'морозиво', 'белый': 'білий', 'черный': 'чорний', 'чёрный': 'чорний', 'зеленый': 'зелений',
+  'зелёный': 'зелений', 'красный': 'червоний', 'свежий': 'свіжий', 'замороженный': 'заморожений', 'капуста': 'капуста', 'капусту': 'капуста', 'филе': 'філе',
+  'свинину': 'свинина', 'фарш': 'фарш', 'крупа': 'крупа', 'манка': 'манка', 'манку': 'манка', 'гречку': 'гречка', 'вода': 'вода', 'воду': 'вода', 'минеральная': 'мінеральна',
+  'газированная': 'газована', 'чай': 'чай', 'зелень': 'зелень', 'салат': 'салат', 'листья': 'листя', 'брокколи': 'броколі', 'кабачки': 'кабачки', 'баклажаны': 'баклажани',
+  'лимоны': 'лимони', 'виноград': 'виноград', 'персики': 'персики', 'сметану': 'сметана', 'сметана': 'сметана', 'йогурты': 'йогурти', 'сосиски': 'сосиски', 'ветчина': 'шинка',
+  'ветчину': 'шинка', 'сало': 'сало', 'хлопья': 'пластівці', 'пшено': 'пшоно', 'перловка': 'перловка', 'горох': 'горох', 'чечевица': 'сочевиця', 'чечевицу': 'сочевиця',
+  'шоколадка': 'шоколадка', 'шоколад': 'шоколад', 'варенье': 'варення', 'майонез': 'майонез', 'кетчуп': 'кетчуп', 'стиральный': 'пральний', 'порошок': 'порошок',
+  'средство': 'засіб', 'для': 'для', 'посуды': 'посуду', 'зубная': 'зубна', 'паста': 'паста', 'губки': 'губки', 'фольга': 'фольга', 'батарейки': 'батарейки',
+  'индейка': 'індичка', 'индейку': 'індичка', 'печень': 'печінка', 'окорочка': 'окорочка', 'крылья': 'крила', 'крылышки': 'крильця', 'бедро': 'стегно', 'бедра': 'стегна',
+  'семга': 'сьомга', 'сёмга': 'сьомга', 'селедка': 'оселедець', 'селёдка': 'оселедець', 'консервы': 'консерви', 'тунец': 'тунець', 'кукурузные': 'кукурудзяні',
+};
+function toUkr(text) {
+  return text.replace(/[а-яёіїєґ']+/gi, w => {
+    const t = RU_UA[w.toLowerCase().replace(/ё/g, 'е')] || RU_UA[w.toLowerCase()];
+    if (!t) return w;
+    return w[0] === w[0].toUpperCase() ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+  });
+}
 function addItems(text, single = false) {
   // "молоко, хліб і яйця" -> ["молоко","хліб","яйця"]; кома між цифрами («2,5%») — це не роздільник.
   // Готова назва (з архіву, списку на тиждень) додається одним пунктом.
   const parts = (single ? [text] : text.replace(/(\d),(\d)/g, '$1\u0001$2').split(/,|;|\n|\s+(?:і|й|та|и|ещё|еще|ще)\s+/i)).map(s => s.replace(/\u0001/g, ',').trim()).filter(Boolean);
   let added = 0;
-  for (const p of parts) {
+  for (const p0 of parts) {
+    const p = single ? p0 : toUkr(p0);
     const name = p.charAt(0).toUpperCase() + p.slice(1);
     const existing = state.list.find(i => norm(i.name) === norm(name));
     if (existing) { existing.done = false; continue; }
@@ -549,6 +598,7 @@ function weekStart(ts) {
 }
 function renderArchive() {
   const box = $('archive-body'); box.innerHTML = '';
+  renderTrips(box);
   if (!state.history.length) { box.innerHTML = '<div class="empty">Тут з\'являтиметься все, що ви відмітили як куплене.</div>'; return; }
 
   // Часто купуємо
@@ -958,7 +1008,10 @@ $('r-save').addEventListener('click', () => {
     }
   }
   save(); draft = null; $('rsheet').classList.remove('open'); render();
-  toast(`Чек збережено: ${items.length} поз., ${money(paid)}` + (ticked ? ` · відмічено у списку: ${ticked}` : ''));
+  // Прив'язуємо чек до запланованої поїздки в цей магазин (за останні 3 дні до дати чека)
+  const trip = (state.trips || []).filter(t => !t.receipt && (!store || t.store === store) && t.at <= day + 864e5 && t.at >= day - 3 * 864e5).sort((a, b) => b.at - a.at)[0];
+  if (trip) { trip.receipt = rec.id; trip.actual = paid; save(); render(); }
+  toast(`Чек збережено: ${items.length} поз., ${money(paid)}` + (ticked ? ` · відмічено у списку: ${ticked}` : '') + (trip ? ` · план був ${money(trip.planned)}, різниця ${money(paid - trip.planned)}` : ''));
 });
 
 // ---------- Статистика ----------
@@ -1242,7 +1295,7 @@ function pushRemote() {
 function applyRemote(d) {
   const r = JSON.parse(d.data || '{}');
   applyingRemote = true;
-  for (const k of DATA_FIELDS) state[k] = r[k] !== undefined ? r[k] : (k === 'list' || k === 'history' || k === 'receipts' ? [] : k === 'audit' || k === 'prefs' ? state[k] : {});
+  for (const k of DATA_FIELDS) state[k] = r[k] !== undefined ? r[k] : (k === 'list' || k === 'history' || k === 'receipts' || k === 'trips' ? [] : k === 'audit' || k === 'prefs' ? state[k] : {});
   save(); applyingRemote = false;
   if (!$('scanner').classList.contains('open') && !$('rsheet').classList.contains('open')) render();
 }
@@ -1270,6 +1323,7 @@ async function startSync() {
       state.list = mergeArr(r.list, state.list);
       state.history = mergeArr(r.history, state.history);
       state.receipts = mergeArr(r.receipts, state.receipts);
+      state.trips = mergeArr(r.trips, state.trips);
       state.pantry = mergeObj(r.pantry, state.pantry);
       state.favorites = mergeObj(r.favorites, state.favorites);
       if (r.prefs) state.prefs = r.prefs;
@@ -1297,7 +1351,7 @@ async function startSync() {
 }
 
 // ---------- Перенесення даних між браузерами (Телеграм, Safari, іконка на екрані) ----------
-const DATA_FIELDS = ['list', 'pantry', 'audit', 'favorites', 'history', 'receipts', 'prefs'];
+const DATA_FIELDS = ['list', 'pantry', 'audit', 'favorites', 'history', 'receipts', 'prefs', 'trips'];
 function exportText() {
   const d = { app: 'shopping-list', v: 1, at: Date.now() };
   for (const k of DATA_FIELDS) if (state[k] !== undefined) d[k] = state[k];
@@ -1325,6 +1379,7 @@ function importText(text) {
   state.list = mergeArr(state.list, d.list);
   state.history = mergeArr(state.history, d.history);
   state.receipts = mergeArr(state.receipts, d.receipts);
+  state.trips = mergeArr(state.trips, d.trips);
   state.pantry = mergeObj(state.pantry, d.pantry);
   state.favorites = mergeObj(state.favorites, d.favorites);
   if (!state.prefs && d.prefs) state.prefs = d.prefs;
@@ -1351,6 +1406,129 @@ $('import-btn').addEventListener('click', async () => {
   showTransferBox('');
 });
 $('transfer-apply').addEventListener('click', () => { if (importText($('transfer-text').value)) { $('transfer-text').hidden = true; $('transfer-apply-row').hidden = true; } });
+
+// ---------- Поїздка в магазин: ціни списку в одному магазині і план/факт ----------
+const sameProduct = (a, b) => { const x = norm(a), y = norm(b); return x === y || x.startsWith(y) || y.startsWith(x) || productKey(a) === productKey(b); };
+// Ціна товару в магазині: вибрана/своя → з минулих чеків цього магазину → з іншого магазину
+function storePrice(item, store) {
+  const own = item.prices && item.prices[store];
+  if (own && own.price != null) return { price: own.price, src: own.manual ? 'своя ціна' : 'з сайту', title: own.title };
+  const fav = (state.favorites[norm(item.name)] || {})[store];
+  if (fav && fav.price != null) return { price: fav.price, src: 'запам\'ятована', title: fav.title };
+  const h = state.history.filter(h => h.store === store && (h.shelf || h.price) && sameProduct(h.name, item.name)).sort((a, b) => b.at - a.at)[0];
+  if (h) return { price: h.shelf || h.price, src: 'з чека ' + new Date(h.at).toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' }), title: h.name };
+  return null;
+}
+function otherPrice(item, store) {
+  const all = [];
+  for (const [k, v] of Object.entries(item.prices || {})) if (k !== store && v && v.price != null) all.push({ price: v.price, store: k });
+  const h = state.history.filter(h => h.store && h.store !== store && (h.shelf || h.price) && sameProduct(h.name, item.name)).sort((a, b) => b.at - a.at)[0];
+  if (h) all.push({ price: h.shelf || h.price, store: h.store });
+  return all.sort((a, b) => a.price - b.price)[0] || null;
+}
+let tripStore = null, tripRows = [];
+function openTrip() {
+  if (!state.list.some(i => !i.done)) { toast('Список порожній'); return; }
+  const box = $('t-stores'); box.innerHTML = '';
+  const last = (state.trips || []).slice(-1)[0];
+  tripStore = tripStore || (last && last.store) || 'novus';
+  for (const [k, st] of Object.entries(STORES)) {
+    const b = document.createElement('button'); b.textContent = st.name; b.dataset.k = k;
+    b.addEventListener('click', () => { tripStore = k; renderTrip(); });
+    box.append(b);
+  }
+  $('tsheet').classList.add('open');
+  renderTrip();
+}
+function renderTrip() {
+  [...$('t-stores').children].forEach(b => b.classList.toggle('on', b.dataset.k === tripStore));
+  const store = tripStore, ul = $('t-items'); ul.innerHTML = '';
+  tripRows = state.list.filter(i => !i.done).map(item => {
+    const p = storePrice(item, store);
+    return { item, name: item.name, price: p ? p.price : null, src: p ? p.src : null, other: p ? null : otherPrice(item, store) };
+  });
+  const searches = [];
+  for (const r of tripRows) {
+    const li = document.createElement('li');
+    const n = document.createElement('div'); n.className = 'name'; n.textContent = r.name;
+    const m = document.createElement('div'); m.className = 'src';
+    const pr = document.createElement('div'); pr.className = 'price';
+    const fill = () => {
+      if (r.price != null) { pr.textContent = money(r.price); m.textContent = r.src; m.classList.remove('warn'); }
+      else if (r.other) { pr.textContent = '≈ ' + money(r.other.price); m.textContent = `немає ціни тут, у ${STORES[r.other.store].name} так`; m.classList.add('warn'); }
+      else { pr.textContent = '—'; m.textContent = 'немає ціни, натисни, щоб ввести'; m.classList.add('warn'); }
+    };
+    fill(); n.append(m); li.append(n, pr); ul.append(li);
+    li.addEventListener('click', () => {
+      const v = prompt(`Ціна «${r.name}» у ${STORES[store].name}, ₴`, r.price != null ? r.price : '');
+      if (v == null) return;
+      const num = parseFloat(String(v).replace(',', '.'));
+      if (isNaN(num)) return;
+      r.item.prices = r.item.prices || {};
+      r.item.prices[store] = { store, manual: true, price: num, title: 'Своя ціна', at: Date.now() };
+      const fav = state.favorites[norm(r.name)] = state.favorites[norm(r.name)] || {};
+      fav[store] = r.item.prices[store];
+      save(); renderTrip();
+    });
+    // Сільпо і Фора: якщо ціни ще немає, беремо перший результат пошуку на сайті
+    if (r.price == null && SEARCHERS[store]) {
+      m.textContent = 'шукаю на сайті…';
+      searches.push(SEARCHERS[store](r.name).then(list => {
+        if (tripStore !== store || !list.length) return;
+        r.price = list[0].price; r.src = 'сайт: ' + list[0].title; r.other = null;
+      }).catch(() => {}).finally(() => { fill(); renderTripTotal(); }));
+    }
+  }
+  renderTripTotal();
+}
+function renderTripTotal() {
+  const known = tripRows.filter(r => r.price != null), approx = tripRows.filter(r => r.price == null && r.other), none = tripRows.filter(r => r.price == null && !r.other);
+  const sum = known.reduce((a, r) => a + r.price, 0), sumAll = sum + approx.reduce((a, r) => a + r.other.price, 0);
+  let t = `${STORES[tripStore].name}: ${money(sum)} за ${known.length} з ${tripRows.length} товарів`;
+  if (approx.length) t += ` · з цінами інших магазинів ≈ ${money(sumAll)}`;
+  if (none.length) t += ` · без ціни: ${none.length}`;
+  $('t-total').textContent = t;
+  $('t-total').style.color = (approx.length || none.length) ? 'var(--warn)' : '';
+}
+$('trip-btn').addEventListener('click', openTrip);
+$('t-cancel').addEventListener('click', () => $('tsheet').classList.remove('open'));
+$('t-go').addEventListener('click', () => {
+  const planned = tripRows.reduce((a, r) => a + (r.price != null ? r.price : r.other ? r.other.price : 0), 0);
+  state.trips = state.trips || [];
+  state.trips.push({ id: uid(), at: Date.now(), store: tripStore, planned: Math.round(planned * 100) / 100,
+    items: tripRows.map(r => ({ name: r.name, price: r.price != null ? r.price : r.other ? r.other.price : null })), unknown: tripRows.filter(r => r.price == null && !r.other).length });
+  save(); $('tsheet').classList.remove('open'); render();
+  toast(`План: ${money(planned)} у ${STORES[tripStore].name}. Після покупки додай чек в Архіві — покажу різницю.`);
+});
+function renderTrips(box) {
+  const trips = (state.trips || []).slice().sort((a, b) => b.at - a.at).slice(0, 6);
+  if (!trips.length) return;
+  const h = document.createElement('h2'); h.textContent = 'Поїздки: план і факт'; box.append(h);
+  const ul = document.createElement('ul');
+  for (const t of trips) {
+    const li = document.createElement('li');
+    const n = document.createElement('div'); n.className = 'name';
+    n.textContent = `${new Date(t.at).toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' })} · ${STORES[t.store] ? STORES[t.store].name : ''}`;
+    const m = document.createElement('div'); m.className = 'meta';
+    let txt = `план ${money(t.planned)}` + (t.unknown ? ` (+${t.unknown} без ціни)` : '');
+    const pr = document.createElement('div'); pr.className = 'price';
+    if (t.actual != null) {
+      const d = t.actual - t.planned;
+      txt += ` · факт ${money(t.actual)}`;
+      const rec = state.receipts.find(r => r.id === t.receipt);
+      if (rec) {
+        const extra = rec.items.filter(it => !t.items.some(p => sameProduct(p.name, it.name)));
+        const missed = t.items.filter(p => !rec.items.some(it => sameProduct(p.name, it.name)));
+        if (extra.length) txt += ` · поза планом ${extra.length} поз. на ${money(extra.reduce((a, i) => a + i.price, 0))}`;
+        if (missed.length) txt += ` · не купили: ${missed.map(p => p.name).join(', ')}`;
+      }
+      pr.textContent = (d > 0 ? '+' : '') + money(d);
+      pr.style.color = d > TOLERANCE ? 'var(--warn)' : 'var(--ok)';
+    } else { txt += ' · додай чек, щоб порівняти'; }
+    m.textContent = txt; n.append(m); li.append(n, pr); ul.append(li);
+  }
+  box.append(ul);
+}
 
 function render() { $('empty-hint').hidden = hasData(state); renderList(); renderPantry(); renderAudit(); renderArchive(); renderStats(); renderSync(); }
 render();
