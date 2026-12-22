@@ -141,7 +141,7 @@
 </section>
 
 <section id="tab-archive" hidden>
-  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 37</span></div></header>
+  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 38</span></div></header>
   <div class="actions"><button id="receipt-btn">🧾 Фото / скріншоти чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
   <input type="file" id="receipt-file" accept="image/*" multiple hidden>
   <div id="stats"></div>
@@ -931,7 +931,7 @@ function cropRows(img, y0, y1, scale) {
 }
 // Скріншот із застосунку Новуса: є «… за шт/кг» (OCR інколи пише «3a wr») або номер чека «Чек 1029:17…»
 const isAppShot = t => /[з3z][аa]\s*(шт|кг|w|k)/i.test(t) || /(чек|yek)\s*\d{3,}:\d/i.test(t);
-const APP_VERSION = 37;
+const APP_VERSION = 38;
 let lastDiag = null;
 function loadImage(file) {
   return new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = fail; img.src = URL.createObjectURL(file); });
@@ -968,8 +968,10 @@ function parseAppShot(nameL, priceL) {
     // без крапки довіряємо лише тоді, коли збігається з «ціна за шт» × кількість (інакше це обрізаний край скріна)
     const noDot = after.length && /^\D{0,3}\d{3,7}$/.test(after[0].t) && after[0].y - a.l.y < 110 && Math.abs(num(after[0].t.match(/\d+$/)[0]) - unitP * qGuess) < 0.02;
     const tot = noDot ? after[0] : after.find(l => /^(?:\S{1,2}\s+)?\D{0,3}\d{1,5}[.,]\d{2}$/.test(l.t));
-    if (!tot) return; // підсумок обрізано
-    const price = num(tot.t.match(/\d{1,5}[.,]?\d{2}$/)[0]);
+    // Підсумок зіпсований («49.99» → «цо.99»), але копійки видно: тоді порахуємо його з «ціни за шт» × кількість (нижче)
+    const garbled = !tot && after.length && after[0].y - a.l.y < 110 && /[.,](\d{2})\s*$/.test(after[0].t) ? after[0].t.match(/[.,](\d{2})\s*$/)[1] : null;
+    if (!tot && !garbled) return; // підсумок обрізано
+    let price = tot ? num(tot.t.match(/\d{1,5}[.,]?\d{2}$/)[0]) : null;
     // Плашка кількості трохи вище «за шт», назва — від неї до наступної картки
     const near = nameL.filter(l => l.y > a.l.y - 90 && l.y < a.l.y + 15 && l.t.length <= 9);
     const pill = near.find(l => /^\d+([.,]\d+)?\s*\S{0,3}$/.test(l.t)) || near.find(l => /^[1lI|]?\s*[TтwшWШ]/.test(l.t));
@@ -979,8 +981,16 @@ function parseAppShot(nameL, priceL) {
     if (!names.length) return;
     let name = names.join(' ').replace(/[|©@®]/g, '').replace(/\s+/g, ' ').trim();
     const perKg = /[кk]/i.test(a.m[2]), unitPrice = num(a.m[1]);
-    const it = { name: name.charAt(0).toUpperCase() + name.slice(1), price, qty: null };
     const w = pill && pill.t.match(/(\d+[.,]\d+)/);
+    const perKg0 = /[кk]/i.test(a.m[2]);
+    if (price == null) {
+      const q = perKg0 ? (w ? num(w[1]) : null) : ((pill && pill.t.match(/^(\d{1,2})/)) ? +pill.t.match(/^(\d{1,2})/)[1] || 1 : 1);
+      const c = q && Math.round(num(a.m[1]) * q * 100) / 100;
+      if (!c || c.toFixed(2).slice(-2) !== garbled) return; // копійки не збігаються — не вгадуємо
+      price = c;
+    }
+    const it = { name: name.charAt(0).toUpperCase() + name.slice(1), price, qty: null };
+    if (!tot) it.fixed = `підсумок не прочитався, взяв ${num(a.m[1]).toFixed(2)} за ${perKg0 ? 'кг' : 'шт'} × кількість = ${money(price)}`;
     if (perKg) {
       it.qn = w ? num(w[1]) : Math.round(price / unitPrice * 1000) / 1000; it.unit = 'кг';
       it.qty = String(it.qn) + ' кг';
