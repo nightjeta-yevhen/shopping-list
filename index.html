@@ -141,7 +141,7 @@
 </section>
 
 <section id="tab-archive" hidden>
-  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список.</div></header>
+  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 35</span></div></header>
   <div class="actions"><button id="receipt-btn">🧾 Фото / скріншоти чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
   <input type="file" id="receipt-file" accept="image/*" multiple hidden>
   <div id="stats"></div>
@@ -815,7 +815,9 @@ function findReceiptDate(text) {
   for (const m of t.matchAll(/(\d{1,2})[.\/](\d{1,2})[.\/](\d{4}|\d{2})(?!\d)/g)) push(m[3], m[2], m[1]);
   for (const m of t.matchAll(/(\d{4})-(\d{2})-(\d{2})/g)) push(m[1], m[2], m[3]);
   // дата з часом — це час покупки, вона важить утричі більше (OCR інколи губить крапки: «14112026 17:40»)
-  for (const m of t.matchAll(/(?:^|\D)(\d{2})[.\/]?(\d{2})[.\/]?(20\d{2})\s*,?\s*\d{1,2}:\d{2}/g)) for (let i = 0; i < 3; i++) push(m[3], m[2], m[1]);
+  for (const m of t.matchAll(/(?:^|\D)(\d{2})[.\/]?(\d{2})[.\/]?(20\d{2})\s*,?\s*\d{1,2}:\d/g)) for (let i = 0; i < 3; i++) push(m[3], m[2], m[1]);
+  // Новус: «Картка · 28.11.2026 13:11» (або «Готівка»)
+  for (const m of t.matchAll(/(?:картка|готівка|карта)\W{0,6}(\d{2})\.?(\d{2})\.?(20\d{2})/gi)) for (let i = 0; i < 3; i++) push(m[3], m[2], m[1]);
   for (const m of t.toLowerCase().matchAll(/(\d{1,2})\s+([а-яіїє]{3})[а-яіїє]*\.?\s*(\d{4})?/g)) if (MONTHS[m[2]]) push(m[3] || new Date().getFullYear(), MONTHS[m[2]], m[1]);
   if (!cands.length) return null;
   // Якщо дат кілька (дата покупки, термін акції тощо) — беремо ту, що трапляється найчастіше, а з рівних — найпізнішу
@@ -854,12 +856,17 @@ $('receipt-file').addEventListener('change', async e => {
   try {
     await loadTesseract();
     worker = await Tesseract.createWorker(['ukr', 'eng']);
-    const shots = [], texts = [], pos = []; let allText = '';
+    const shots = [], texts = [], pos = []; let allText = '', headText = '';
     for (let i = 0; i < files.length; i++) {
       progress(`Розпізнаю ${files.length > 1 ? `фото ${i + 1} з ${files.length}` : 'чек'}…`);
-      const img = await loadImage(files[i]);
+      const img = normalizeShot(await loadImage(files[i]));
       const whole = await worker.recognize(toCanvas(img, 0, 1, Math.min(1, 1600 / Math.max(img.width, img.height)), true));
       allText += '\n' + whole.data.text; texts.push(whole.data.text); pos.push(scrollPos(img));
+      if (/сума|товари\s*в\s*чеку|нарахуван|картка/i.test(whole.data.text) && img.height / img.width > 1.8) {
+        // Шапка чека в застосунку: дату й суму читаємо окремо, крупно і без обробки, бо на цілому скріні OCR плутає цифри («14.11.2026» → «15112026»)
+        const head = await worker.recognize(cropRows(img, 0.2, 0.46, 2.5));
+        headText += head.data.text + '\n';
+      }
       if (/за\s*(шт|кг)/i.test(whole.data.text)) {
         // Скріншот із застосунку магазину (Новус): назви зліва, ціни справа
         const nameL = ocrLines(await worker.recognize(toCanvas(img, 0.24, 0.73, 2)));
@@ -871,8 +878,19 @@ $('receipt-file').addEventListener('change', async e => {
     }
     if (/за\s*(шт|кг)/i.test(allText)) shots.splice(0, shots.length, ...orderShots(shots, texts, pos));
     const merged = mergeShots(shots);
-    fillDraftFromText(allText); draft.items = merged;
+    fillDraftFromText(headText + allText); draft.items = merged;
     if (shots.length > 1 || merged.some(i => i.alt != null)) draft.shots = shots;
+    if (draft.total && merged.length >= 5) {
+      // Сума з чека явно не схожа на суму позицій — найчастіше OCR загубив першу цифру («4115.42» → «115.42»)
+      const sum = merged.reduce((a, i) => a + i.price, 0);
+      if (draft.total < sum * 0.6 || draft.total > sum * 1.6) {
+        const read = draft.total, digits = String(Math.floor(read)).length;
+        const cands = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => d * Math.pow(10, digits) + read).filter(v => Math.abs(v - sum) < sum * 0.25);
+        const good = draft.shots && cands.find(v => fitToTotal(shots, v + (draft.discount || 0)));
+        draft.total = good || null;
+        draft.totalNote = good ? `Суму з чека прочитав як ${money(read)}, але за позиціями виходить ${money(good)} до копійки, тож узяв її. Перевір.` : `Суму з чека прочитав як ${money(read)}, і вона не схожа на суму позицій. Введи суму з чека вручну.`;
+      }
+    }
     if (draft.shots && draft.total) { const f = fitToTotal(shots, draft.total + (draft.discount || 0)); if (f) draft.items = f; }
     if (!draft.dateFound) {
       // На скріншотах із застосунку дати часто немає: беремо час створення файлу, якщо він не «щойно»
@@ -888,6 +906,21 @@ $('receipt-file').addEventListener('change', async e => {
   renderReceipt();
 });
 
+// Скріншот телефона (високий і вузький) зводимо до висоти 1280: на цьому розмірі налаштоване розпізнавання,
+// а оригінали з iPhone удвічі більші, і на них OCR губить цифри
+function normalizeShot(img) {
+  if (img.height / img.width < 1.8 || img.height <= 1400) return img;
+  const k = 1280 / img.height, c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = 1280;
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+function cropRows(img, y0, y1, scale) {
+  const c = document.createElement('canvas'), sy = Math.round(img.height * y0), sh = Math.round(img.height * (y1 - y0));
+  c.width = Math.round(img.width * scale); c.height = Math.round(sh * scale);
+  c.getContext('2d').drawImage(img, 0, sy, img.width, sh, 0, 0, c.width, c.height);
+  return c;
+}
 function loadImage(file) {
   return new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = fail; img.src = URL.createObjectURL(file); });
 }
@@ -911,18 +944,18 @@ function ocrLines(res) {
 function parseAppShot(nameL, priceL) {
   // OCR інколи губить крапку («4299 за шт») — тоді ділимо на 100
   const num = t => /[.,]/.test(t) ? parseFloat(t.replace(',', '.')) : parseInt(t, 10) / 100;
-  const anchors = priceL.map((l, i) => ({ l, i, m: l.t.match(/(\d{1,5}[.,]?\d{2})\s*[з3][аa]\s*([a-zа-яі]{1,3})/i) })).filter(a => a.m);
+  const anchors = priceL.map((l, i) => ({ l, i, m: l.t.match(/(\d{1,5}[.,]?\d{2})\s*[з3z][аa]\s*([a-zа-яі]{1,3})/i) })).filter(a => a.m);
   const items = [];
   anchors.forEach((a, n) => {
     const nextY = n + 1 < anchors.length ? anchors[n + 1].l.y : Infinity;
     // Підсумок — перший рядок після «за шт», що є лише числом
     // (одразу наступний рядок може бути без крапки: «"2999»)
-    const after = priceL.slice(a.i + 1).filter(l => l.y < nextY && !/[з3][аa]\s*[a-zа-яі]/i.test(l.t));
+    const after = priceL.slice(a.i + 1).filter(l => l.y < nextY && !/[з3z][аa]\s*[a-zа-яі]/i.test(l.t));
     const qGuess = (() => { const p = nameL.find(l => l.y > a.l.y - 90 && l.y < a.l.y + 15 && /^\d+[.,]\d+/.test(l.t)); return p ? num(p.t.match(/^\d+[.,]\d+/)[0]) : 1; })();
     const unitP = num(a.m[1]);
     // без крапки довіряємо лише тоді, коли збігається з «ціна за шт» × кількість (інакше це обрізаний край скріна)
     const noDot = after.length && /^\D{0,3}\d{3,7}$/.test(after[0].t) && after[0].y - a.l.y < 110 && Math.abs(num(after[0].t.match(/\d+$/)[0]) - unitP * qGuess) < 0.02;
-    const tot = noDot ? after[0] : after.find(l => /^\D{0,3}\d{1,5}[.,]\d{2}$/.test(l.t));
+    const tot = noDot ? after[0] : after.find(l => /^(?:\S{1,2}\s+)?\D{0,3}\d{1,5}[.,]\d{2}$/.test(l.t));
     if (!tot) return; // підсумок обрізано
     const price = num(tot.t.match(/\d{1,5}[.,]?\d{2}$/)[0]);
     // Плашка кількості трохи вище «за шт», назва — від неї до наступної картки
@@ -944,19 +977,37 @@ function parseAppShot(nameL, priceL) {
     }
     // «54.99 за шт» × кількість має дорівнювати підсумку. Якщо ні — або знижка на касі (тоді все гаразд), або OCR щось недочитав
     const calc = Math.round(unitPrice * it.qn * 100) / 100;
-    if (Math.abs(calc - price) > (perKg ? 0.03 : 0.015)) { it.doubt = `ціна ${money(price)}, а ${unitPrice.toFixed(2)} × ${String(it.qn).replace('.', ',')} = ${money(calc)}`; it.alt = calc; }
+    if (Math.abs(calc - price) > (perKg ? 0.03 : 0.015)) {
+      const pS = price.toFixed(2), cS = calc.toFixed(2);
+      if (cS.length > pS.length && cS.endsWith(pS)) {
+        // OCR загубив першу цифру підсумку («42.99» → «2.99»): беремо ціну × кількість
+        it.fixed = `на скріні прочитав ${money(price)}, але ${unitPrice.toFixed(2)} × ${String(it.qn).replace('.', ',')} = ${money(calc)}`; it.price = calc;
+      } else if (pS.length > cS.length && pS.endsWith(cS)) {
+        // загубилась цифра в «ціні за шт», підсумок правильний
+      } else if (price > calc) {
+        // знижка ціну не збільшує: підсумок більший за «ціна × кількість» — значить, він прочитаний неправильно
+        it.fixed = `на скріні прочитав ${money(price)}, але ${unitPrice.toFixed(2)} × ${String(it.qn).replace('.', ',')} = ${money(calc)}`; it.price = calc;
+      } else { it.doubt = `ціна ${money(price)}, а ${unitPrice.toFixed(2)} × ${String(it.qn).replace('.', ',')} = ${money(calc)}`; it.alt = calc; }
+    }
     items.push(it);
   });
   return items;
 }
 // Назви з різних скріншотів розпізнаються трохи по-різному, тож порівнюємо м'яко
-const letters = s => s.toLowerCase().replace(/[^a-zа-яіїєґ]/g, '');
+// OCR інколи читає кирилицю латиницею («Корм KOHc.A.KoT»): зводимо схожі літери до однакових
+const LOOK = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', i: 'і', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у', n: 'п', r: 'г', u: 'и' };
+const letters = s => s.toLowerCase().replace(/[a-z]/g, ch => LOOK[ch] || ch).replace(/[^a-zа-яіїєґ]/g, '');
 function sameItem(a, b) {
   if (Math.abs(a.price - b.price) > 0.005) return false;
   const x = letters(a.name), y = letters(b.name);
   if (!x || !y) return true;
   let p = 0; while (p < x.length && p < y.length && x[p] === y[p]) p++;
   if (p >= 5 || p >= Math.min(x.length, y.length)) return true;
+  // дуже схожі назви (відрізняються кількома літерами)
+  const big = q => { const m = new Map(); for (let i = 0; i < q.length - 1; i++) { const g = q.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+  const bx = big(x), by = big(y); let common = 0;
+  for (const [g, c] of bx) common += Math.min(c, by.get(g) || 0);
+  if (2 * common / Math.max(1, x.length + y.length - 2) >= 0.6) return true;
   // спільні слова
   const wa = new Set(a.name.toLowerCase().split(/\s+/).filter(w => w.length > 3)), wb = b.name.toLowerCase().split(/\s+/).filter(w => w.length > 3);
   return wb.filter(w => wa.has(w)).length >= Math.min(2, wb.length);
@@ -965,15 +1016,32 @@ function sameItem(a, b) {
 // Однакові товари поспіль (4 банки пива) дають кілька можливих перекриттів, тому запам'ятовуємо всі варіанти,
 // а коли відома сума чека, вибираємо той, з яким вона сходиться копійка в копійку.
 function overlapOptions(prev, list) {
-  const opts = [0];
-  for (let k = 1; k <= Math.min(prev.length, list.length); k++) {
-    let miss = 0;
-    for (let j = 0; j < k; j++) if (!sameItem(prev[prev.length - k + j], list[j])) miss++;
-    // OCR міг зіпсувати один рядок у довгому перекритті
-    if (miss === 0 || (k >= 4 && miss === 1 && sameItem(prev[prev.length - k], list[0]) && sameItem(prev[prev.length - 1], list[k - 1]))) opts.push(k);
+  // Варіант перекриття: t — скільки останніх карток попереднього скріна повторюються, k — скільки перших карток цього скріна пропустити,
+  // keep — картка з цієї зони, яку на попередньому скріні OCR не прочитав (її лишаємо)
+  const opts = [{ t: 0, k: 0 }];
+  const eq = (A, B) => A.length === B.length && A.every((x, i) => sameItem(x, B[i]));
+  const without = (A, i) => A.slice(0, i).concat(A.slice(i + 1));
+  for (let t = 1; t <= prev.length; t++) {
+    const A = prev.slice(-t);
+    if (t <= list.length) {
+      let miss = 0;
+      for (let j = 0; j < t; j++) if (!sameItem(A[j], list[j])) miss++;
+      // OCR міг зіпсувати один рядок у довгому перекритті
+      if (miss === 0 || (t >= 4 && miss === 1 && sameItem(A[0], list[0]) && sameItem(A[t - 1], list[t - 1]))) opts.push({ t, k: t });
+    }
+    if (t >= 3 && t - 1 <= list.length) { // на цьому скріні одна картка зони перекриття не прочиталась
+      const B = list.slice(0, t - 1);
+      for (let x = 1; x < t - 1; x++) if (eq(without(A, x), B)) { opts.push({ t, k: t - 1 }); break; }
+    }
+    if (t >= 3 && t + 1 <= list.length) { // на попередньому скріні одна картка не прочиталась
+      const B = list.slice(0, t + 1);
+      for (let x = 1; x < t; x++) if (eq(without(B, x), A)) { opts.push({ t, k: t + 1, keep: x }); break; }
+    }
   }
   return opts;
 }
+// Звичайний вибір: найдовше перекриття, з рівних — без пропусків
+const bestOpt = opts => opts.reduce((b, o, i) => (o.t > opts[b].t || (o.t === opts[b].t && o.keep == null && o.k === o.t && !(opts[b].k === opts[b].t && opts[b].keep == null))) ? i : b, 0);
 // Скріншоти можуть прийти не по порядку (з Телеграма — навпаки). Перекриття між скрінами часто лише одна картка,
 // тож порядок за ним ненадійний: беремо порядок файлів або зворотний — той, де першою шапка чека (або де більше збігів на стиках)
 // Найнадійніше — смужка прокрутки iPhone справа: що нижче вона стоїть, то далі прокручено чек
@@ -1003,7 +1071,7 @@ function orderShots(shots, texts, pos) {
       return idx.map(i => shots[i]);
     }
   }
-  const score = arr => arr.slice(1).reduce((a, s, i) => { const o = overlapOptions(arr[i], s); return a + o[o.length - 1]; }, 0);
+  const score = arr => arr.slice(1).reduce((a, s, i) => { const o = overlapOptions(arr[i], s); return a + o[bestOpt(o)].t; }, 0);
   const fwd = shots.slice(), rev = shots.slice().reverse();
   const h = texts.findIndex((t, i) => isHead(i));
   if (h === 0) return fwd;
@@ -1013,7 +1081,7 @@ function orderShots(shots, texts, pos) {
     while (left.length) {
       const prev = shots[out[out.length - 1]];
       let best = 0, bestK = 0;
-      left.forEach((i, j) => { const o = overlapOptions(prev, shots[i]), k = o[o.length - 1]; if (k > bestK) { bestK = k; best = j; } });
+      left.forEach((i, j) => { const o = overlapOptions(prev, shots[i]), k = o[bestOpt(o)].t; if (k > bestK) { bestK = k; best = j; } });
       out.push(left.splice(best, 1)[0]);
     }
     return out.map(i => shots[i]);
@@ -1025,9 +1093,10 @@ function mergeShots(shots, choice) {
   shots.forEach((list, i) => {
     if (i === 0) { out.push(...list); return; }
     const opts = overlapOptions(shots[i - 1], list);
-    const k = choice ? choice[i - 1] : opts[opts.length - 1];
+    const o = opts[choice ? choice[i - 1] : bestOpt(opts)];
     bounds.push(opts);
-    out.push(...list.slice(Math.min(k, list.length)));
+    if (o.keep != null) out.push(list[o.keep]);
+    out.push(...list.slice(o.k));
   });
   out.bounds = bounds;
   return out;
@@ -1038,9 +1107,10 @@ function fitToTotal(shots, target) {
   const cents = v => Math.round(v * 100);
   const want = cents(target);
   // кожен «вибір» — це варіанти зміни суми відносно звичайного злиття
+  const added = (list, o) => list.slice(o.k).reduce((a, it) => a + cents(it.price), 0) + (o.keep != null ? cents(list[o.keep].price) : 0);
   const choices = base.bounds.map((opts, b) => {
-    const list = shots[b + 1], def = opts[opts.length - 1];
-    return opts.map(k => ({ k, d: list.slice(k, def).reduce((a, it) => a + cents(it.price), 0), cost: def - k }));
+    const list = shots[b + 1], def = opts[bestOpt(opts)];
+    return opts.map(o => ({ d: added(list, o) - added(list, def), cost: Math.abs(def.t - o.t) + (o.keep != null ? 1 : 0) + (o.k !== o.t ? 1 : 0) }));
   });
   const doubts = base.map((it, j) => [j, it]).filter(([, it]) => it.alt != null);
   for (const [, it] of doubts) choices.push([{ d: 0, cost: 0 }, { d: cents(it.alt) - cents(it.price), cost: 1, alt: true }]);
@@ -1056,7 +1126,7 @@ function fitToTotal(shots, target) {
   const hit = states.get(want);
   if (!hit) return null;
   const nb = base.bounds.length;
-  const merged = mergeShots(shots, hit.pick.slice(0, nb).map((o, b) => base.bounds[b][o]));
+  const merged = mergeShots(shots, hit.pick.slice(0, nb));
   // Сумнівні ціни, які треба замінити розрахунковими (шукаємо ті самі об'єкти в новому списку)
   doubts.forEach(([, it], i) => { if (hit.pick[nb + i] === 1 && merged.includes(it) && !it.fixed) { it.fixed = `на скріні прочитав ${money(it.price)}, але ${it.doubt.split(', а ')[1]}: так сходиться з чеком`; it.price = it.alt; } });
   return merged;
@@ -1090,7 +1160,7 @@ function fixDuplicates(d) {
   const tryRemove = idxs => {
     const r = idxs.reduce((a, j) => a + d.items[j].price, 0);
     const left = Math.round(Math.abs(extra - r) * 100) / 100;
-    if (left <= TOLERANCE && (!best || left < best.left || (left === best.left && idxs.length < best.idxs.length))) best = { idxs, left };
+    if (left <= (d.shots ? 0.005 : TOLERANCE) && (!best || left < best.left || (left === best.left && idxs.length < best.idxs.length))) best = { idxs, left };
   };
   for (let a = 0; a < cand.length; a++) {
     tryRemove([cand[a]]);
@@ -1180,6 +1250,7 @@ function updateReceiptTotal() {
   }
   else if (draft.items.length) t += ' · введи суму з чека нижче, і я звірю';
   if ((draft.removed || []).length) t += ` · прибрано повторів: ${draft.removed.length}`;
+  if (draft.totalNote) { t += ' · ' + draft.totalNote; if (!draft.total) warn = true; }
   $('r-total').textContent = t;
   $('r-total').style.color = warn ? 'var(--warn)' : '';
 }
@@ -1188,7 +1259,7 @@ $('r-paid').addEventListener('input', () => updateReceiptTotal());
 $('r-paid').addEventListener('change', () => {
   const paid = parseFloat(String($('r-paid').value).replace(',', '.'));
   if (!(paid > 0) || !draft) return;
-  draft.total = paid;
+  draft.total = paid; draft.totalNote = null;
   if (draft.shots) {
     const f = fitToTotal(draft.shots, paid + (draft.discount || 0));
     if (f) { draft.items = f; draft.removed = []; renderReceipt(); return; }
