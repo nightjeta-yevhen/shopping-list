@@ -24,6 +24,7 @@
   button.ghost { background:var(--card); color:var(--accent); border:1px solid var(--line); }
   button.round { width:48px; padding:12px 0; }
   button.rec { background:#ff3b30; }
+  [hidden] { display:none !important; }
   .actions { display:flex; gap:8px; padding:4px 16px 8px; flex-wrap:wrap; }
   .actions button { flex:1; }
   ul { list-style:none; margin:8px 16px; padding:0; background:var(--card); border-radius:14px; overflow:hidden; }
@@ -99,6 +100,7 @@
     <button id="scan-buy">📷 Сканувати куплене</button>
     <button class="ghost" id="auto-list">✨ Список на тиждень</button>
   </div>
+  <div class="banner" id="empty-hint" hidden style="border-left-color:var(--accent)">Тут поки порожньо. Якщо дані є в іншому браузері (наприклад, у Телеграмі), перенеси їх: вкладка «Вдома» → «Перенести дані».</div>
   <div id="totals"></div>
   <ul id="list"></ul>
   <div class="actions"><button class="ghost" id="refresh-prices">₴ Оновити ціни</button><button class="ghost" id="clear-done">Прибрати куплене</button></div>
@@ -108,6 +110,12 @@
   <header><h1>Вдома</h1><div class="sub">Товари, які ти відсканував після покупки</div></header>
   <ul id="pantry"></ul>
   <div class="banner" id="sync"></div>
+  <div class="banner" id="transfer" style="border-left-color:var(--accent)">
+    <div>📦 <b>Перенести дані</b> в інший браузер чи на іконку на екрані «Додому»: там, де дані є, натисни «Скопіювати», а там, куди переносиш, — «Вставити».</div>
+    <div class="actions" style="padding:8px 0 0"><button id="export-btn">📤 Скопіювати дані</button><button class="ghost" id="import-btn">📥 Вставити дані</button></div>
+    <textarea id="transfer-text" hidden style="width:100%;height:120px;margin-top:8px;font-size:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:8px"></textarea>
+    <div class="actions" id="transfer-apply-row" style="padding:8px 0 0" hidden><button id="transfer-apply">Завантажити ці дані</button></div>
+  </div>
 </section>
 
 <section id="tab-audit" hidden>
@@ -1212,7 +1220,63 @@ async function startSync() {
   }, e => toast('Синхронізація: ' + e.message));
 }
 
-function render() { renderList(); renderPantry(); renderAudit(); renderArchive(); renderStats(); renderSync(); }
+// ---------- Перенесення даних між браузерами (Телеграм, Safari, іконка на екрані) ----------
+const DATA_FIELDS = ['list', 'pantry', 'audit', 'favorites', 'history', 'receipts', 'prefs'];
+function exportText() {
+  const d = { app: 'shopping-list', v: 1, at: Date.now() };
+  for (const k of DATA_FIELDS) if (state[k] !== undefined) d[k] = state[k];
+  return JSON.stringify(d);
+}
+const hasData = st => !!((st.list || []).length || (st.history || []).length || (st.receipts || []).length || Object.keys(st.pantry || {}).length);
+// Об'єднуємо, нічого не втрачаючи: списки — без повторів, словники — доповнюємо
+function mergeArr(a = [], b = []) {
+  const key = x => (x && typeof x === 'object' && x.id) ? 'id:' + x.id : JSON.stringify(x);
+  const seen = new Set(a.map(key)), out = a.slice();
+  for (const x of b) { const k = key(x); if (!seen.has(k)) { seen.add(k); out.push(x); } }
+  return out;
+}
+function mergeObj(a = {}, b = {}) {
+  const out = Object.assign({}, b);
+  for (const [k, v] of Object.entries(a)) out[k] = (v && b[k] && typeof v === 'object' && typeof b[k] === 'object' && !Array.isArray(v)) ? Object.assign({}, b[k], v) : v;
+  return out;
+}
+function importText(text) {
+  let d;
+  try { d = JSON.parse(text.trim()); } catch (e) { toast('Це не схоже на скопійовані дані. Скопіюй ще раз.'); return false; }
+  if (!d || d.app !== 'shopping-list') { toast('Це не схоже на скопійовані дані. Скопіюй ще раз.'); return false; }
+  localStorage.setItem(KEY + '-backup', JSON.stringify(state)); // про всяк випадок
+  const had = hasData(state);
+  state.list = mergeArr(state.list, d.list);
+  state.history = mergeArr(state.history, d.history);
+  state.receipts = mergeArr(state.receipts, d.receipts);
+  state.pantry = mergeObj(state.pantry, d.pantry);
+  state.favorites = mergeObj(state.favorites, d.favorites);
+  if (!state.prefs && d.prefs) state.prefs = d.prefs;
+  if (!state.audit && d.audit) state.audit = d.audit;
+  save(); render();
+  toast(had ? 'Дані об\'єднано ✓' : 'Дані перенесено ✓');
+  return true;
+}
+function showTransferBox(text) {
+  const ta = $('transfer-text'); ta.hidden = false; ta.value = text || '';
+  $('transfer-apply-row').hidden = !!text;
+  if (text) { ta.focus(); ta.select(); } else ta.placeholder = 'Встав сюди скопійовані дані (натисни й утримуй → Вставити)';
+}
+$('export-btn').addEventListener('click', async () => {
+  const text = exportText();
+  try { await navigator.clipboard.writeText(text); toast('Скопійовано ✓ Тепер відкрий застосунок там, куди переносиш, і натисни «Вставити дані»'); $('transfer-text').hidden = true; $('transfer-apply-row').hidden = true; }
+  catch (e) { showTransferBox(text); toast('Виділи текст нижче і скопіюй його'); }
+});
+$('import-btn').addEventListener('click', async () => {
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text && text.includes('"shopping-list"')) { importText(text); return; }
+  } catch (e) {}
+  showTransferBox('');
+});
+$('transfer-apply').addEventListener('click', () => { if (importText($('transfer-text').value)) { $('transfer-text').hidden = true; $('transfer-apply-row').hidden = true; } });
+
+function render() { $('empty-hint').hidden = hasData(state); renderList(); renderPantry(); renderAudit(); renderArchive(); renderStats(); renderSync(); }
 render();
 startSync();
 </script>
