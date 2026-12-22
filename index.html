@@ -1645,7 +1645,11 @@ $('c-go').addEventListener('click', async () => {
   $('c-result').innerHTML = '<div class="empty">Розбираю…</div>'; $('c-go').disabled = true;
   try {
     const r = await askAI(text, talkMode);
-    talkResult = { add: r.add || [], enough: r.enough || [], remove: (r.remove || []).filter(n => state.list.some(i => !i.done && norm(i.name) === norm(n))), removeOn: [] };
+    // Що «вистачає», але стоїть у списку, теж пропонуємо прибрати
+    const open = state.list.filter(i => !i.done);
+    const rm = new Set((r.remove || []).map(n => (open.find(i => norm(i.name) === norm(n)) || {}).name).filter(Boolean));
+    for (const e of (r.enough || [])) { const it = open.find(i => sameProduct(i.name, e.name)); if (it) rm.add(it.name); }
+    talkResult = { add: r.add || [], enough: r.enough || [], remove: [...rm], removeOn: [] };
     renderTalk();
   } catch (e) {
     if (talkMode === 'list') {
