@@ -255,22 +255,88 @@ function toUkr(text) {
     return w[0] === w[0].toUpperCase() ? t.charAt(0).toUpperCase() + t.slice(1) : t;
   });
 }
+// ---------- Той самий товар уже в списку? ----------
+// «5 сирочків», «сырочки», «Сирочки» — це один рядок. Порівнюємо слова без закінчень і без кількостей.
+const MATCH_STOP = new Set(['ще', 'треба', 'купити', 'купить', 'надо', 'нужно', 'штук', 'штуки', 'штука', 'пачки', 'пачка', 'пачок', 'пачку', 'кіло', 'кило', 'грам', 'грамів', 'грамм',
+  'літр', 'літри', 'літрів', 'литр', 'литра', 'упаковки', 'упаковка', 'упаковок', 'десяток', 'десятка', 'мені', 'нам', 'будь', 'ласка', 'або', 'теж', 'також', 'трохи', 'ещё', 'еще']);
+function wordStem(w) {
+  if (/^(яйц|яєц|яец|яєчк|яйк)/.test(w)) return 'яйц';
+  if (w.length < 4) return w;
+  w = w.replace(/(ами|ями|ого|ому|ів|їв|ей|ах|ях|ом|ем|ою|ею|ий|ій|ая|ое|ые|их|им)$/, '');
+  return w.replace(/ок$/, 'к').replace(/[аяиіоуюеєь]$/, '');
+}
+function matchWords(name) {
+  return [...new Set(toUkr(String(name)).toLowerCase().replace(/ы/g, 'и').replace(/ё/g, 'е').split(/[^a-zа-яіїєґ']+/)
+    .filter(w => w.length >= 3 && !MATCH_STOP.has(w)).map(wordStem))];
+}
+// Рядок списку з тим самим товаром. rename: нова назва точніша («Йогурт» → «Йогурт дитячий»)
+function findInList(name) {
+  const a = matchWords(name); if (!a.length) return null;
+  const sub = (x, y) => x.every(w => y.includes(w));
+  const exact = state.list.find(i => { const b = matchWords(i.name); return b.length === a.length && sub(a, b); });
+  if (exact) return { item: exact, rename: false };
+  const c = state.list.map(i => ({ i, b: matchWords(i.name) })).filter(({ b }) => b.length && (sub(a, b) || sub(b, a)));
+  if (c.length !== 1) return null; // кілька схожих («Йогурт», коли в списку два різні йогурти) — не вгадуємо
+  return { item: c[0].i, rename: c[0].b.length < a.length };
+}
+// «5 сирочків», «сирочки 5», «2 пачки молока», «десяток яєць», «1,5 кг картоплі» → назва + кількість
+const NUM_WORDS = { 'один': 1, 'одна': 1, 'одну': 1, 'одне': 1, 'два': 2, 'дві': 2, 'две': 2, 'три': 3, 'чотири': 4, 'четыре': 4, "п'ять": 5, 'пʼять': 5, 'пять': 5, 'шість': 6, 'шесть': 6,
+  'сім': 7, 'семь': 7, 'вісім': 8, 'восемь': 8, "дев'ять": 9, 'десять': 10, 'пів': 0.5, 'півтора': 1.5, 'полтора': 1.5, 'десяток': 10, 'десятка': 10 };
+const QTY_UNIT = '(шт\\.?|штук[аи]?|кг|кілограм\\S*|килограм\\S*|кіло|кило|г|гр|грам\\S*|грамм\\S*|л|літр\\S*|литр\\S*|пачк\\S*|пачок|уп\\.?|упаков\\S*|банк\\S*|пляш\\S*|бутыл\\S*)';
+const QTY_NUM = '(\\d+(?:[.,]\\d+)?|' + Object.keys(NUM_WORDS).join('|') + ')';
+const QTY_HEAD = new RegExp('^' + QTY_NUM + '\\s*' + QTY_UNIT + '?\\s+(.+)$', 'i');
+const QTY_ONE = new RegExp('^(кілограм|килограмм?|кіло|кило|пачку|пачка|пляшку|бутылку|банку|літр|литр|упаковку)\\s+(.+)$', 'i'); // «кілограм помідорів» = 1 кг
+const QTY_TAIL = new RegExp('^(.+?)\\s+' + QTY_NUM + '\\s*' + QTY_UNIT + '?$', 'i');
+function fmtUnitQty(n, u) {
+  const s = String(n).replace('.', ',');
+  if (!u) return s + ' шт';
+  u = u.toLowerCase();
+  if (/^(шт|штук)/.test(u)) u = 'шт'; else if (/^(кг|кіло|кило|кілограм|килограм)/.test(u)) u = 'кг'; else if (/^(г|гр|грам)/.test(u)) u = 'г'; else if (/^(л|літр|литр)/.test(u)) u = 'л';
+  else if (/^(пач|уп)/.test(u)) u = 'уп'; else if (/^(пляш|бутыл)/.test(u)) u = 'пляш.'; else if (/^банк/.test(u)) u = 'банк.';
+  return s + ' ' + u;
+}
+function splitQty(text) {
+  const t = text.trim(); let m;
+  const num = x => NUM_WORDS[x.toLowerCase()] ?? parseFloat(x.replace(',', '.'));
+  if ((m = t.match(QTY_ONE))) return { name: m[2], qty: fmtUnitQty(1, m[1]) };
+  if ((m = t.match(QTY_HEAD))) { const n = num(m[1]); if (n > 0 && n < 1000) return { name: m[3], qty: fmtUnitQty(n, m[2]) }; }
+  if ((m = t.match(QTY_TAIL))) { const n = num(m[2]); if (n > 0 && n < 1000) return { name: m[1], qty: fmtUnitQty(n, m[3]) }; }
+  return { name: t, qty: '' };
+}
+// «5 сирочків» → «сирочки», «10 яєць» → «яйця», «2 молока» → «молоко» — щоб новий рядок звучав звично
+const GENITIVE = { 'яєць': 'яйця', 'картоплі': 'картопля', 'цибулі': 'цибуля', 'моркви': 'морква', 'ковбаси': 'ковбаса', 'сметани': 'сметана', 'сиру': 'сир', 'хліба': 'хліб',
+  'молока': 'молоко', 'гречки': 'гречка', 'капусти': 'капуста', 'курки': 'курка', 'свинини': 'свинина', 'яловичини': 'яловичина', 'олії': 'олія', 'кави': 'кава', 'води': 'вода',
+  'пива': 'пиво', "м'яса": "м'ясо", 'мʼяса': 'мʼясо', 'фаршу': 'фарш', 'рису': 'рис', 'цукру': 'цукор', 'борошна': 'борошно', 'масла': 'масло', 'сала': 'сало', 'риби': 'риба',
+  'шинки': 'шинка', 'вівсянки': 'вівсянка', 'кефіру': 'кефір', 'ряжанки': 'ряжанка', 'солі': 'сіль', 'печива': 'печиво', 'сосисок': 'сосиски', 'сирків': 'сирки', 'йогуртів': 'йогурти' };
+function niceName(name) {
+  const m = name.match(/^(\S+)(.*)$/s); if (!m) return name;
+  const w = m[1].toLowerCase(), g = GENITIVE[w] || (/^\S{3,}(ів|їв)$/.test(w) ? w.replace(/(ів|їв)$/, 'и') : null);
+  return g ? g + m[2] : name;
+}
+// Додати або оновити: якщо товар уже в списку — оновлюємо той самий рядок (нова кількість замінює стару), інакше новий рядок
+function upsertItem(name, qty) {
+  const f = findInList(name);
+  if (f) {
+    f.item.done = false;
+    if (qty) f.item.qty = qty;
+    if (f.rename) f.item.name = name;
+    return 0;
+  }
+  const item = { id: uid(), name, done: false };
+  if (qty) item.qty = qty;
+  const fav = state.favorites[norm(name)];
+  if (fav && Object.keys(fav).length) { item.prices = JSON.parse(JSON.stringify(fav)); refreshItemPrices(item); }
+  state.list.push(item); return 1;
+}
 function addItems(text, single = false) {
   // "молоко, хліб і яйця" -> ["молоко","хліб","яйця"]; кома між цифрами («2,5%») — це не роздільник.
   // Готова назва (з архіву, списку на тиждень) додається одним пунктом.
   const parts = (single ? [text] : text.replace(/(\d),(\d)/g, '$1\u0001$2').split(/,|;|\n|\s+(?:і|й|та|и|ещё|еще|ще)\s+/i)).map(s => s.replace(/\u0001/g, ',').trim()).filter(Boolean);
   let added = 0;
   for (const p0 of parts) {
-    const p = single ? p0 : toUkr(p0);
-    const name = p.charAt(0).toUpperCase() + p.slice(1);
-    const oneWord = n => !/\s/.test(n.trim());
-    const existing = state.list.find(i => norm(i.name) === norm(name) || (oneWord(i.name) && oneWord(name) && productKey(i.name) === productKey(name)));
-    if (existing) { existing.done = false; continue; }
-    const item = { id: uid(), name, done: false };
-    const fav = state.favorites[norm(name)];
-    if (fav && Object.keys(fav).length) { item.prices = JSON.parse(JSON.stringify(fav)); refreshItemPrices(item); }
-    state.list.push(item);
-    added++;
+    let p = single ? p0 : toUkr(p0), qty = '';
+    if (!single) { const q = splitQty(p); p = niceName(q.name); qty = q.qty; }
+    added += upsertItem(p.charAt(0).toUpperCase() + p.slice(1), qty);
   }
   save(); render();
   return added;
@@ -951,7 +1017,7 @@ function cropRows(img, y0, y1, scale) {
 }
 // Скріншот із застосунку Новуса: є «… за шт/кг» (OCR інколи пише «3a wr») або номер чека «Чек 1029:17…»
 const isAppShot = t => /[з3z][аa]\s*(шт|кг|w|k)/i.test(t) || /(чек|yek)\s*\d{3,}:\d/i.test(t);
-const APP_VERSION = 42;
+const APP_VERSION = 43;
 let lastDiag = null;
 // ---------- Автооновлення ----------
 // Посилання завжди одне: https://nightjeta-yevhen.github.io/shopping-list/ . Застосунок сам перевіряє, чи вийшла нова версія
@@ -1624,14 +1690,7 @@ function addAutoRow(ul, name, meta, checked, qty, hideKey) {
 }
 // Додати один товар із кількістю (з тижневого списку, голосом)
 function addOne(name, qty) {
-  name = toUkr(name.charAt(0).toUpperCase() + name.slice(1));
-  const ex = state.list.find(i => norm(i.name) === norm(name) || (!i.done && sameProduct(i.name, name)));
-  if (ex) { ex.done = false; if (qty) ex.qty = qty; return 0; }
-  const item = { id: uid(), name, done: false };
-  if (qty) item.qty = qty;
-  const fav = state.favorites[norm(name)];
-  if (fav && Object.keys(fav).length) { item.prices = JSON.parse(JSON.stringify(fav)); refreshItemPrices(item); }
-  state.list.push(item); return 1;
+  return upsertItem(toUkr(name.charAt(0).toUpperCase() + name.slice(1)), qty);
 }
 $('auto-list').addEventListener('click', () => {
   const body = $('a-body'); body.innerHTML = '';
