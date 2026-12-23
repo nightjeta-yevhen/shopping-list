@@ -4,14 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Покупки">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#111315">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Unbounded:wght@600;700&display=swap" rel="stylesheet">
 <title>Покупки</title>
 <link rel="manifest" href="manifest.json">
 <style>
-  :root { --bg:#f2f2f7; --card:#fff; --text:#111; --muted:#8a8a8e; --accent:#0a84ff; --ok:#34c759; --warn:#ff9500; --line:#e5e5ea; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --text:#f2f2f7; --muted:#8e8e93; --line:#2c2c2e; } }
+  :root { --bg:#111315; --card:#1C1F22; --text:#F2F4F1; --muted:#A3AAA6; --accent:#C8F25A; --on-accent:#111315; --ok:#C8F25A; --warn:#FFB870; --line:#2C3135; color-scheme:dark; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body { margin:0; font:17px -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--text);
          padding:env(safe-area-inset-top) 0 calc(70px + env(safe-area-inset-bottom)); }
@@ -72,6 +74,9 @@
   #asheet .panel { background:var(--bg); width:100%; max-height:92vh; overflow:auto; border-radius:16px 16px 0 0; padding:12px 0 calc(16px + env(safe-area-inset-bottom)); }
   #asheet .top { display:flex; gap:8px; padding:4px 16px 8px; align-items:center; }
   #asheet input[type=checkbox] { transform:scale(1.4); flex:none; }
+  input[type=checkbox] { accent-color:var(--accent); }
+  li .ico.sm { width:36px; height:36px; border-radius:11px; }
+  li .ico.sm svg { width:20px; height:20px; }
   #rsheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
   #rsheet.open, #psheet.open, #tsheet.open, #csheet.open { display:flex; }
   #csheet { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:16; align-items:flex-end; }
@@ -100,25 +105,88 @@
   .bar-row .lbl { width:110px; flex:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .bar-row .bar { height:10px; background:var(--accent); border-radius:5px; }
   .bar-row .val { color:var(--muted); white-space:nowrap; }
+  /* ---------- Оформлення «Нічний» ---------- */
+  body { font-family:Inter, -apple-system, system-ui, sans-serif; font-size:16px; -webkit-font-smoothing:antialiased; }
+  header { padding:20px 20px 8px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+  header .sub { flex-basis:100%; }
+  h1 { font-family:Unbounded, Inter, sans-serif; font-weight:700; font-size:28px; letter-spacing:-0.02em; flex:1; }
+  .badge { background:var(--accent); color:var(--on-accent); font-size:13px; font-weight:800; border-radius:999px; padding:6px 12px; }
+  .sub { color:var(--muted); }
+  .add { padding:8px 20px; }
+  .add input, #sheet .top input, #rsheet select, #rsheet input { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px 16px; color:var(--text); font:inherit; font-size:16px; }
+  input::placeholder, textarea::placeholder { color:#7D8580; }
+  textarea { font-family:inherit !important; background:var(--card) !important; border:1px solid var(--line) !important; border-radius:16px !important; color:var(--text) !important; }
+  button { border-radius:16px; padding:12px 16px; background:var(--accent); color:var(--on-accent); font-weight:700; }
+  button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); border-radius:999px; font-weight:600; }
+  button.round { width:52px; display:grid; place-items:center; padding:0; }
+  button.rec { background:#FF6B57; color:#fff; }
+  .actions { padding:6px 20px 8px; }
+  .actions button { flex:1 1 auto; }
+  .chiprow { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
+  .chiprow::-webkit-scrollbar { display:none; }
+  .chiprow button { flex:none; font-size:14px; padding:10px 14px; white-space:nowrap; }
+  ul { margin:8px 20px; background:var(--card); border-radius:20px; }
+  li { border-bottom:1px solid var(--line); }
+  .check { border-color:#4A5156; border-radius:8px; color:var(--on-accent); }
+  li.done .check, li.seen .check { background:var(--accent); border-color:var(--accent); }
+  h2 { font-size:12px; letter-spacing:.08em; font-weight:700; margin:20px 36px 0; }
+  .banner { margin:8px 20px; border-radius:20px; border-left:0 !important; }
+  .totals { margin:8px 20px; border-radius:20px; }
+  .totals b, .prices b { color:var(--accent); }
+  .pbtn { color:var(--accent); }
+  #sheet .panel, #asheet .panel, #rsheet .panel, #psheet .panel, #tsheet .panel, #csheet .panel { border-radius:24px 24px 0 0; padding-top:16px; }
+  #sheet li.picked { background:rgba(200,242,90,.14); }
+  .chips button { border-radius:999px; }
+  .chips button.on { background:var(--accent); color:var(--on-accent); }
+  .bar-row .bar { background:var(--accent); }
+  #toast { background:#F2F4F1; color:#111315; font-weight:600; }
+  /* нижнє меню */
+  nav { background:#16181A; border-top:1px solid #24282B; padding:0 8px env(safe-area-inset-bottom); }
+  nav button { display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 0 10px; font-size:11px; font-weight:500; color:#8C938F; }
+  nav button svg { width:24px; height:24px; }
+  nav button.on { color:var(--accent); font-weight:700; }
+  /* блок із сумою */
+  .sumcard { margin:8px 20px; background:var(--card); border-radius:22px; padding:14px 16px; display:flex; flex-direction:column; gap:8px; }
+  .sumcard .lbl { font-size:12px; color:var(--muted); font-weight:600; }
+  .sumcard .row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .sumcard .big { font-family:Unbounded, Inter, sans-serif; font-size:26px; font-weight:700; color:var(--accent); }
+  .sumcard .other { font-size:12px; color:var(--muted); }
+  .sumcard .track { height:6px; border-radius:3px; background:#2C3135; overflow:hidden; }
+  .sumcard .track div { height:6px; background:var(--accent); }
+  /* список плитками */
+  ul.tiles { background:none; border-radius:0; display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; overflow:visible; }
+  ul.tiles li.tile { border:0; background:var(--card); border-radius:20px; padding:12px; flex-direction:column; align-items:stretch; gap:8px; cursor:pointer; }
+  .tile .tt { display:flex; justify-content:space-between; align-items:flex-start; }
+  .ico { width:44px; height:44px; border-radius:14px; display:grid; place-items:center; flex:none; }
+  .ico svg { width:24px; height:24px; }
+  .tile .name { font-weight:700; font-size:15px; line-height:1.25; word-break:break-word; }
+  .tile .qty { display:block; color:var(--muted); font-size:13px; font-weight:500; margin-top:2px; }
+  .tile .prices { font-size:12px; }
+  .tile .tools { display:flex; gap:4px; justify-content:flex-end; margin-top:auto; }
+  .tile .tools button { padding:6px 10px; font-size:14px; min-width:40px; min-height:36px; }
+  ul.tiles li.dn { grid-column:1 / -1; border:1px dashed var(--line); background:none; border-radius:16px; padding:8px 12px; display:flex; align-items:center; gap:10px; color:var(--muted); cursor:pointer; }
+  ul.tiles li.dn .name { text-decoration:line-through; font-weight:600; flex:1; }
+  ul.tiles li.dn svg { flex:none; }
+  ul.tiles .empty { grid-column:1 / -1; background:var(--card); border-radius:20px; }
 </style>
 </head>
 <body>
 
 <section id="tab-list">
-  <header><h1>Купити</h1><div class="sub" id="list-sub"></div></header>
+  <header><h1>Купити</h1><span class="badge" id="list-badge" hidden></span><div class="sub" id="list-sub"></div></header>
   <div class="add">
     <input id="new-item" placeholder="Що купити? (можна через кому)" enterkeyhint="done" autocomplete="off">
-    <button class="round" id="mic" title="Голосом">🎤</button>
+    <button class="round" id="mic" title="Голосом" aria-label="Сказати голосом"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z M5 11a7 7 0 0 0 14 0 M12 18v3"/></svg></button>
   </div>
-  <div class="actions">
-    <button id="scan-buy">📷 Сканувати куплене</button>
-    <button class="ghost" id="auto-list">✨ Список на тиждень</button>
-    <button class="ghost" id="trip-btn">🛍 Їду в магазин</button>
-    <button class="ghost" id="talk-list">🗣 Скажи, що купити</button>
+  <div class="actions chiprow">
+    <button class="ghost" id="auto-list">На тиждень</button>
+    <button class="ghost" id="trip-btn">Їду в магазин</button>
+    <button class="ghost" id="talk-list">Скажи</button>
+    <button class="ghost" id="scan-buy">Сканувати</button>
   </div>
   <div class="banner" id="empty-hint" hidden style="border-left-color:var(--accent)">Тут поки порожньо. Якщо дані є в іншому браузері (наприклад, у Телеграмі), підключи цей пристрій: вкладка «Вдома» → «Підключити інший пристрій».</div>
   <div id="totals"></div>
-  <ul id="list"></ul>
+  <ul id="list" class="tiles"></ul>
   <div class="actions"><button class="ghost" id="refresh-prices">₴ Оновити ціни</button><button class="ghost" id="clear-done">Прибрати куплене</button></div>
 </section>
 
@@ -141,7 +209,7 @@
 </section>
 
 <section id="tab-archive" hidden>
-  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6">· версія 39</span></div></header>
+  <header><h1>Архів</h1><div class="sub">Що і коли купували. «+» додає знову в список. <span style="opacity:.6" id="ver-label"></span></div></header>
   <div class="actions"><button id="receipt-btn">🧾 Фото / скріншоти чека</button><button class="ghost" id="receipt-paste-btn">📋 Електронний чек</button></div>
   <input type="file" id="receipt-file" accept="image/*" multiple hidden>
   <div id="stats"></div>
@@ -149,10 +217,10 @@
 </section>
 
 <nav>
-  <button data-tab="list" class="on"><span>🛒</span>Купити</button>
-  <button data-tab="home"><span>🏠</span>Вдома</button>
-  <button data-tab="audit"><span>🔍</span>Ревізія</button>
-  <button data-tab="archive"><span>🗂</span>Архів</button>
+  <button data-tab="list" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h2l2.5 11h11L21 7H6.5 M9 20h.01 M18 20h.01"/></svg>Купити</button>
+  <button data-tab="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z M10 20v-5h4v5"/></svg>Вдома</button>
+  <button data-tab="audit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5z M9 9l2 2 4-4 M9 15h6"/></svg>Ревізія</button>
+  <button data-tab="archive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l8-4 8 4v10l-8 4-8-4z M4 7l8 4 8-4 M12 11v10"/></svg>Архів</button>
 </nav>
 
 <div id="scanner">
@@ -342,25 +410,80 @@ function addItems(text, single = false) {
   return added;
 }
 
+// ---------- Іконки товарів ----------
+// Проста лінійна іконка за назвою; для незнайомих — пакет. Колір плитки — за групою товарів
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICONS = [
+  [/^молок|кефір|ряжан|вершк/, 'M8 2h8v3l2 3v14H6V8l2-3z M6 12h12', '#9BE7B0'],
+  [/яйц|яєц|яйк/, 'M12 3c-3.5 0-6 5.5-6 10a6 6 0 0 0 12 0c0-4.5-2.5-10-6-10z', '#FFD37A'],
+  [/хліб|батон|булк|лаваш|тост|багет|хлібц/, 'M5 10a4 4 0 0 1 2-7h10a4 4 0 0 1 2 7v10H5z M9 13v4 M15 13v4', '#F2B987'],
+  [/сирок|сирочк|сирк/, 'M4 9h16l-1.5 10h-13z M7 9V6h10v3 M9 13h6', '#FFE27A'],
+  [/сир|моцарел|пармез|бринз|фета/, 'M3 18v-7l14-6 4 6v7z M3 11h18 M8 15h.01 M15 14h.01', '#FFE27A'],
+  [/йогур|біойог|десерт|пудинг|морозив/, 'M5 8h14l-2 13H7z M4 5h16v3H4z', '#9CC0FF'],
+  [/помідор|томат|перець|редис|буряк/, 'M4 14a8 7 0 1 0 16 0a8 7 0 1 0-16 0 M12 7V3 M9 5l3 2 3-2', '#FF9C8C'],
+  [/огір|кабач|броколі|капуст|салат|зелень|кріп|петруш|цибул|часник|морква|картопл|овоч/, 'M12 21c-5 0-8-4-8-9 3 0 6 1 8 4 2-3 5-4 8-4 0 5-3 9-8 9z M12 16V7 M12 7c0-2 1-4 3-4', '#9BE7B0'],
+  [/банан/, 'M4 13c3 5 11 6 16-3l-1-3c-2 5-8 7-13 4z M19 7l1-3', '#FFE27A'],
+  [/мандарин|апельсин|лимон|грейпфр|ківі|яблук|груш|виноград|фрукт|персик|слив|ягод|полуниц/, 'M4 13a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M12 5c0-1.5 1-3 3-3', '#FFB870'],
+  [/ковбас|сосиск|сардел|шинк|бекон|салям/, 'M5 17c-2-2-1-6 3-9s8-4 10-2 1 6-3 9-8 4-10 2z M8 14l2-2 M11 13l2-2', '#FF9C8C'],
+  [/свинин|яловичин|м'яс|мʼяс|фарш|стейк|ребр|лопат/, 'M15 4a6 6 0 0 1 4 9l-6 6a4 4 0 0 1-6-6l6-6a6 6 0 0 1 2-3z M10 14h.01', '#FF9C8C'],
+  [/кур|філе|стегн|гомілк|індич|крил/, 'M15 3a5 5 0 0 1 3 9l-4 1-5 5-2-1-2 1 1-2-1-2 5-5 1-4a5 5 0 0 1 4-2z', '#F2B987'],
+  [/риб|форел|лосос|сьомг|оселед|тунец|скумбр/, 'M3 12c3-5 9-6 14-2l4-3v10l-4-3c-5 4-11 3-14-2z M14 11h.01', '#9CC0FF'],
+  [/пиво|пива|вино|сидр/, 'M6 4h10v16H6z M16 8h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2 M9 8v8 M13 8v8', '#FFD37A'],
+  [/вода|напій|сік|кола|pepsi|морс|компот|лимонад/, 'M9 2h6v3l2 3v14H7V8l2-3z M7 13h10', '#9CC0FF'],
+  [/кава|чай|какао/, 'M4 9h13v5a6 6 0 0 1-6 6h-1a6 6 0 0 1-6-6z M17 11h1a3 3 0 0 1 0 6h-2 M8 3v3 M12 3v3', '#F2B987'],
+  [/макарон|спагет|паста|крупа|греч|рис|булгур|вівсян|борошн|пластівц|кускус|манк/, 'M6 3h12l-1 6H7z M7 9l1 12h8l1-12 M10 13h4', '#FFD37A'],
+  [/цукер|шоколад|печив|торт|вафл|тістеч|солодк|пряник/, 'M4 12a8 8 0 0 0 16 0z M4 12h16 M8 8l1-4 M12 8V3 M16 8l-1-4', '#D9B8FF'],
+  [/масло|олія|майонез|соус|кетчуп|гірчиц|сметан/, 'M8 3h8 M9 3v4l-3 4v10h12V11l-3-4V3 M6 14h12', '#FFD37A'],
+  [/папір|серветк|засіб|порош|мило|шампун|губк|пакет|підгуз|фольг|паст/, 'M7 4h10v4H7z M5 8h14v12H5z M9 12h6', '#C4CAC6'],
+];
+function productIcon(name) {
+  const n = String(name || '').toLowerCase();
+  const hit = ICONS.find(([re]) => re.test(n));
+  const d = hit ? hit[1] : 'M5 8h14l-1 12H6z M9 8V6a3 3 0 0 1 6 0v2';
+  const box = document.createElement('div'); box.className = 'ico'; box.style.background = hit ? hit[2] : '#C4CAC6';
+  box.append(svgIcon(d, '#111315', 2));
+  return box;
+}
+function svgIcon(d, color, w) {
+  const s = document.createElementNS(SVG_NS, 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', '24'); s.setAttribute('height', '24');
+  s.setAttribute('fill', 'none'); s.setAttribute('stroke', color); s.setAttribute('stroke-width', w); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(SVG_NS, 'path'); p.setAttribute('d', d); s.append(p); return s;
+}
 function renderList() {
   const ul = $('list'); ul.innerHTML = '';
   const todo = state.list.filter(i => !i.done).length;
-  $('list-sub').textContent = state.list.length ? `Залишилось купити: ${todo} з ${state.list.length}` : '';
+  $('list-sub').textContent = '';
+  const badge = $('list-badge'); badge.hidden = !state.list.length; badge.textContent = `${todo} з ${state.list.length}`;
   if (!state.list.length) { ul.innerHTML = '<div class="empty">Список порожній. Напиши або скажи, що купити.</div>'; $('totals').innerHTML = ''; return; }
   const sorted = [...state.list].sort((a, b) => a.done - b.done);
   for (const item of sorted) {
-    const li = document.createElement('li'); if (item.done) li.className = 'done';
-    const c = document.createElement('div'); c.className = 'check'; c.textContent = item.done ? '✓' : '';
+    const li = document.createElement('li');
+    const toggle = () => { setDone(item, !item.done); save(); render(); };
+    if (item.done) {
+      // куплене — компактний рядок унизу; торкнися, щоб повернути
+      li.className = 'dn';
+      li.append(svgIcon('M5 12l5 5 9-10', '#C8F25A', 2.5));
+      const n = document.createElement('div'); n.className = 'name'; n.textContent = item.name;
+      const d = document.createElement('button'); d.className = 'del'; d.textContent = '×'; d.setAttribute('aria-label', 'Прибрати');
+      d.addEventListener('click', e => { e.stopPropagation(); state.list = state.list.filter(i => i !== item); save(); render(); });
+      li.addEventListener('click', toggle);
+      li.append(n, d); ul.append(li); continue;
+    }
+    li.className = 'tile';
+    const top = document.createElement('div'); top.className = 'tt';
+    const c = document.createElement('div'); c.className = 'check';
+    top.append(productIcon(item.name), c);
     const n = document.createElement('div'); n.className = 'name'; n.textContent = item.name;
-    if (item.qty) { const q = document.createElement('span'); q.className = 'qty'; q.textContent = ' · ' + item.qty; n.append(q); }
-    const pr = priceLine(item); if (pr) n.append(pr);
-    const pb = document.createElement('button'); pb.className = 'pbtn'; pb.textContent = '₴';
-    const d = document.createElement('button'); d.className = 'del'; d.textContent = '×';
-    c.addEventListener('click', () => { setDone(item, !item.done); save(); render(); });
-    n.addEventListener('click', () => { setDone(item, !item.done); save(); render(); });
-    pb.addEventListener('click', () => openPrices(item));
-    d.addEventListener('click', () => { state.list = state.list.filter(i => i !== item); save(); render(); });
-    li.append(c, n, pb, d); ul.append(li);
+    if (item.qty) { const q = document.createElement('span'); q.className = 'qty'; q.textContent = item.qty; n.append(q); }
+    const pr = priceLine(item);
+    const tools = document.createElement('div'); tools.className = 'tools';
+    const pb = document.createElement('button'); pb.className = 'ghost'; pb.textContent = '₴'; pb.setAttribute('aria-label', 'Ціни');
+    const d = document.createElement('button'); d.className = 'ghost'; d.textContent = '×'; d.setAttribute('aria-label', 'Видалити');
+    pb.addEventListener('click', e => { e.stopPropagation(); openPrices(item); });
+    d.addEventListener('click', e => { e.stopPropagation(); state.list = state.list.filter(i => i !== item); save(); render(); });
+    tools.append(pb, d);
+    li.addEventListener('click', toggle);
+    li.append(top, n); if (pr) li.append(pr); li.append(tools); ul.append(li);
   }
   renderTotals();
 }
@@ -558,17 +681,31 @@ function renderTotals() {
     if (priced.length) sums[k] = { sum: priced.reduce((a, i) => a + i.prices[k].price, 0), n: priced.length };
   }
   const keys = Object.keys(sums);
-  if (!keys.length) return;
-  const div = document.createElement('div'); div.className = 'totals';
+  const all = state.list.length, done = state.list.filter(i => i.done).length;
+  if (!keys.length && !done) return;
+  // Велика картка: скільки орієнтовно до сплати в найвигіднішому магазині + скільки вже куплено
+  const card = document.createElement('div'); card.className = 'sumcard';
   const full = keys.filter(k => sums[k].n === Math.max(...keys.map(x => sums[x].n)));
   const best = full.reduce((a, k) => (a == null || sums[k].sum < sums[a].sum) ? k : a, null);
-  div.append('Разом: ');
-  keys.forEach(k => {
-    const s = document.createElement(k === best && keys.length > 1 ? 'b' : 'span');
-    s.textContent = `${STORES[k].name} ${money(sums[k].sum)} (${sums[k].n})`;
-    div.append(s);
-  });
-  box.append(div);
+  const lbl = document.createElement('div'); lbl.className = 'lbl';
+  lbl.textContent = best ? `Орієнтовно до сплати · ціни є для ${sums[best].n} з ${all - done}` : `Куплено ${done} з ${all}`;
+  card.append(lbl);
+  if (best) {
+    const row = document.createElement('div'); row.className = 'row';
+    const big = document.createElement('span'); big.className = 'big'; big.textContent = money(sums[best].sum);
+    const other = document.createElement('span'); other.className = 'other';
+    other.textContent = keys.length > 1 ? `найдешевше в ${STORES[best].name}` : STORES[best].name;
+    row.append(big, other); card.append(row);
+    if (keys.length > 1) {
+      const rest = document.createElement('div'); rest.className = 'other';
+      rest.textContent = keys.filter(k => k !== best).map(k => `${STORES[k].name} ${money(sums[k].sum)} (${sums[k].n})`).join(' · ');
+      card.append(rest);
+    }
+  }
+  const track = document.createElement('div'); track.className = 'track';
+  const fill = document.createElement('div'); fill.style.width = Math.round(done / all * 100) + '%'; track.append(fill);
+  card.append(track);
+  box.append(card);
 }
 
 let sheetItem = null;
@@ -1017,7 +1154,8 @@ function cropRows(img, y0, y1, scale) {
 }
 // Скріншот із застосунку Новуса: є «… за шт/кг» (OCR інколи пише «3a wr») або номер чека «Чек 1029:17…»
 const isAppShot = t => /[з3z][аa]\s*(шт|кг|w|k)/i.test(t) || /(чек|yek)\s*\d{3,}:\d/i.test(t);
-const APP_VERSION = 43;
+const APP_VERSION = 44;
+{ const v = document.getElementById('ver-label'); if (v) v.textContent = '· версія ' + APP_VERSION; }
 let lastDiag = null;
 // ---------- Автооновлення ----------
 // Посилання завжди одне: https://nightjeta-yevhen.github.io/shopping-list/ . Застосунок сам перевіряє, чи вийшла нова версія
@@ -1677,7 +1815,8 @@ function addAutoRow(ul, name, meta, checked, qty, hideKey) {
   n.addEventListener('click', () => { cb.checked = !cb.checked; });
   const q = document.createElement('input'); q.type = 'text'; q.className = 'aqty'; q.value = qty || ''; q.placeholder = 'к-сть';
   q.style.cssText = 'width:72px;font-size:15px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);text-align:right';
-  li.append(cb, n, q);
+  const ic = productIcon(name); ic.classList.add('sm'); ic.addEventListener('click', () => { cb.checked = !cb.checked; });
+  li.append(cb, ic, n, q);
   if (hideKey) {
     const x = document.createElement('button'); x.className = 'del'; x.textContent = '×'; x.title = 'Більше не пропонувати';
     x.addEventListener('click', () => {
@@ -1700,12 +1839,13 @@ $('auto-list').addEventListener('click', () => {
   const stock = stockItems();
   if (stock.length) {
     const h0 = document.createElement('h2'); h0.textContent = 'Завжди мати вдома'; body.append(h0);
+    const s0 = document.createElement('div'); s0.className = 'sub'; s0.style.padding = '4px 36px 0'; s0.textContent = 'Скажи в «Ревізії», скільки лишилось, і я порахую точніше.'; body.append(s0);
     const ul0 = document.createElement('ul');
     for (const [k, st] of stock) {
       if (inList.has(productKey(st.name))) continue;
       const s = sug.find(x => x.key === productKey(st.name));
       const q = s && s.qty && s.qty.unit === st.unit ? s.qty.n : null;
-      addAutoRow(ul0, st.name, `мінімум удома ${String(st.min).replace('.', ',')} ${st.unit}` + (q ? ` · за тиждень іде ≈ ${String(q).replace('.', ',')} ${st.unit}` : '') + (s && s.topups ? ` · докуповували між закупками ${s.topups}×` : '') + ' · скажи в «Ревізії», скільки лишилось, і я порахую точніше', true, `${q || st.min} ${st.unit}`);
+      addAutoRow(ul0, st.name, `мінімум удома ${String(st.min).replace('.', ',')} ${st.unit}` + (q ? ` · за тиждень іде ≈ ${String(q).replace('.', ',')} ${st.unit}` : '') + (s && s.topups ? ` · докуповували між закупками ${s.topups}×` : ''), true, `${q || st.min} ${st.unit}`);
     }
     body.append(ul0);
   }
