@@ -154,17 +154,19 @@
   .sumcard .track { height:6px; border-radius:3px; background:#2C3135; overflow:hidden; }
   .sumcard .track div { height:6px; background:var(--accent); }
   /* список плитками */
-  ul.tiles { background:none; border-radius:0; display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; overflow:visible; }
-  ul.tiles li.tile { border:0; background:var(--card); border-radius:20px; padding:12px; flex-direction:column; align-items:stretch; gap:8px; cursor:pointer; }
+  ul.tiles { background:none; border-radius:0; display:flex; flex-direction:column; gap:8px; overflow:visible; }
+  ul.tiles li.tile { border:0; background:var(--card); border-radius:18px; padding:10px 12px 10px 10px; display:flex; align-items:center; gap:10px; cursor:pointer; }
+  .tile .check { width:28px; height:28px; }
   .tile .tt { display:flex; justify-content:space-between; align-items:flex-start; }
   .ico { width:44px; height:44px; border-radius:14px; display:grid; place-items:center; flex:none; }
   .ico svg { width:24px; height:24px; }
-  .tile .name { font-weight:700; font-size:15px; line-height:1.25; word-break:break-word; }
-  .tile .qty { display:block; color:var(--muted); font-size:13px; font-weight:500; margin-top:2px; }
+  .tile .name { font-weight:700; font-size:17px; line-height:1.25; overflow-wrap:anywhere; hyphens:auto; min-width:0; }
+  .tile .qty { display:block; color:var(--muted); font-size:14px; font-weight:500; margin-top:2px; }
   .tile .prices { font-size:12px; }
-  .tile .tools { display:flex; gap:4px; justify-content:flex-end; margin-top:auto; }
-  .tile .tools button { padding:6px 10px; font-size:14px; min-width:40px; min-height:36px; }
-  ul.tiles li.dn { grid-column:1 / -1; border:1px dashed var(--line); background:none; border-radius:16px; padding:8px 12px; display:flex; align-items:center; gap:10px; color:var(--muted); cursor:pointer; }
+  .tile .tools { display:flex; gap:0; flex:none; }
+  .tile .tools button { padding:0; font-size:17px; width:34px; height:44px; border:0; background:none; color:var(--muted); }
+  .tile .tools button:first-child { color:var(--accent); }
+  ul.tiles li.dn { border:1px dashed var(--line); background:none; border-radius:16px; padding:8px 12px; display:flex; align-items:center; gap:10px; color:var(--muted); cursor:pointer; }
   ul.tiles li.dn .name { text-decoration:line-through; font-weight:600; flex:1; }
   ul.tiles li.dn svg { flex:none; }
   ul.tiles .empty { grid-column:1 / -1; background:var(--card); border-radius:20px; }
@@ -470,12 +472,10 @@ function renderList() {
       li.append(n, d); ul.append(li); continue;
     }
     li.className = 'tile';
-    const top = document.createElement('div'); top.className = 'tt';
     const c = document.createElement('div'); c.className = 'check';
-    top.append(productIcon(item.name), c);
     const n = document.createElement('div'); n.className = 'name'; n.textContent = item.name;
     if (item.qty) { const q = document.createElement('span'); q.className = 'qty'; q.textContent = item.qty; n.append(q); }
-    const pr = priceLine(item);
+    const pr = priceLine(item); if (pr) n.append(pr);
     const tools = document.createElement('div'); tools.className = 'tools';
     const pb = document.createElement('button'); pb.className = 'ghost'; pb.textContent = '₴'; pb.setAttribute('aria-label', 'Ціни');
     const d = document.createElement('button'); d.className = 'ghost'; d.textContent = '×'; d.setAttribute('aria-label', 'Видалити');
@@ -483,7 +483,7 @@ function renderList() {
     d.addEventListener('click', e => { e.stopPropagation(); state.list = state.list.filter(i => i !== item); save(); render(); });
     tools.append(pb, d);
     li.addEventListener('click', toggle);
-    li.append(top, n); if (pr) li.append(pr); li.append(tools); ul.append(li);
+    li.append(productIcon(item.name), n, tools, c); ul.append(li);
   }
   renderTotals();
 }
@@ -1154,7 +1154,7 @@ function cropRows(img, y0, y1, scale) {
 }
 // Скріншот із застосунку Новуса: є «… за шт/кг» (OCR інколи пише «3a wr») або номер чека «Чек 1029:17…»
 const isAppShot = t => /[з3z][аa]\s*(шт|кг|w|k)/i.test(t) || /(чек|yek)\s*\d{3,}:\d/i.test(t);
-const APP_VERSION = 44;
+const APP_VERSION = 45;
 { const v = document.getElementById('ver-label'); if (v) v.textContent = '· версія ' + APP_VERSION; }
 let lastDiag = null;
 // ---------- Автооновлення ----------
